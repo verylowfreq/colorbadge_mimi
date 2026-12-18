@@ -1,0 +1,1486 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LCD スライドショー転送</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --card: #ffffff;
+    --text: #1d2330;
+    --muted: #6a7285;
+    --line: #dde1e8;
+    --accent: #2f6fde;
+    --accent-text: #ffffff;
+    --danger: #c8372d;
+    --ok: #1f8a4c;
+    --warn-bg: #fff4d6;
+    --warn-text: #6b4e00;
+    --drop: #eef3fd;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14171d; --card: #1d212a; --text: #e6e9ef; --muted: #98a0b2; --line: #2e3441;
+      --accent: #5b8ef0; --danger: #ef6a5f; --ok: #4cc47f; --warn-bg: #3a3017; --warn-text: #f0d48a;
+      --drop: #1f2a40;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14171d; --card: #1d212a; --text: #e6e9ef; --muted: #98a0b2; --line: #2e3441;
+    --accent: #5b8ef0; --danger: #ef6a5f; --ok: #4cc47f; --warn-bg: #3a3017; --warn-text: #f0d48a;
+    --drop: #1f2a40;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.55 system-ui, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    padding: 14px 20px; background: var(--card); border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .pill {
+    font-size: 13px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted);
+  }
+  .pill.on { color: var(--ok); border-color: currentColor; }
+  header .spacer { flex: 1; }
+  main {
+    display: grid; gap: 16px; padding: 16px; max-width: 1180px; margin: 0 auto;
+    grid-template-columns: minmax(0, 1fr); align-items: start;
+  }
+  @media (min-width: 960px) {
+    /* the tall device card spans rows 1-2: its extra height goes to row 2 (1fr), not row 1 */
+    main { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); grid-template-rows: auto 1fr; } .wide { grid-column: 1 / -1; }
+    #devCard { grid-column: 2; grid-row: 1 / span 2; }
+    #vidCard { grid-column: 1; grid-row: 2; }
+  }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; font-weight: 650; }
+  .warn { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 10px 14px; margin: 16px; }
+  button, .btn {
+    font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 7px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .45; cursor: default; }
+  input, select { font: inherit; font-size: 14px; color: var(--text); background: var(--card);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  input[type="color"] { padding: 0 2px; width: 40px; height: 30px; }
+  label.inline { display: inline-flex; align-items: center; gap: 6px; }
+
+  .drop {
+    border: 2px dashed var(--line); border-radius: 10px; padding: 14px; text-align: center; color: var(--muted);
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center;
+  }
+  .drop.over { border-color: var(--accent); background: var(--drop); }
+  .drop input[type="file"] { display: none; }
+  .prep { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; align-items: flex-start; }
+  .lcdwrap { display: flex; flex-direction: column; align-items: center; gap: 8px; flex: none; width: min-content; }
+  /* height fixed, width from the canvas size (LCD aspect ratio, e.g. 320x240 -> 320px) */
+  .lcd {
+    height: 240px; width: auto; border-radius: 6px; background: #000; flex: none;
+    box-shadow: 0 0 0 6px #222, 0 0 0 7px var(--line);
+    margin: 7px;
+    touch-action: none; cursor: grab;
+  }
+  .lcd.dragging { cursor: grabbing; }
+  .lcd:focus-visible { outline: 2px solid var(--accent); outline-offset: 9px; }
+  .lcdhint { font-size: 12px; color: var(--muted); text-align: center; width: 100%; }
+  #zoom { flex: 1; min-width: 90px; accent-color: var(--accent); }
+  #zoomVal { width: 4.2em; text-align: right; }
+  .opts { display: grid; gap: 10px; flex: 1; min-width: 260px; }
+  .opts .row { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 8px; }
+  .opts .row > span:first-child { color: var(--muted); font-size: 13px; }
+  .opts .row > :last-child { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; }
+  .opts select, .opts input[type="text"] { width: 100%; min-width: 0; }
+  .meta { font-family: var(--mono); font-size: 12.5px; color: var(--muted); white-space: pre-line; }
+
+  dl.info { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 12px; font-size: 14px; }
+  dl.info dt { color: var(--muted); }
+  dl.info dd { margin: 0; font-family: var(--mono); font-size: 13px; }
+  .interval { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .interval input { width: 80px; }
+
+  .offscreen { position: fixed; left: -10000px; top: 0; width: 240px; height: 240px; pointer-events: none; }
+  .lcd.still { cursor: default; touch-action: auto; }
+  .vctl { display: flex; align-items: center; gap: 8px; width: 100%; }
+  .vctl input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .vctl button { padding: 4px 10px; font-size: 13px; }
+  .num { width: 76px; }
+  .vbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+  .vrow .vthumb { height: 44px; width: auto; aspect-ratio: var(--lcd-ar, 1); border-radius: 4px; object-fit: cover;
+    background: var(--bg); display: block; }
+  .vrow div.vthumb { display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted); }
+  .vrow.over { border-color: var(--accent); background: var(--drop); }
+  h3.sub3 { font-size: 14px; margin: 16px 0 8px; font-weight: 650; }
+  .slotmap { display: grid; grid-template-columns: repeat(32, minmax(0, 1fr)); gap: 2px; }
+  .slotmap span, .legend span { display: block; aspect-ratio: 1; border-radius: 2px; background: var(--bg); border: 1px solid var(--line); }
+  .slotmap span.img, .legend span.img { background: var(--ok); border-color: var(--ok); }
+  .slotmap span.vid, .legend span.vid { background: var(--accent); border-color: var(--accent); }
+  .legend { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin: 6px 0 10px; flex-wrap: wrap; }
+  .legend span { width: 10px; display: inline-block; }
+  .videos { display: grid; gap: 8px; font-size: 13px; color: var(--muted); }
+  .vrow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center;
+    border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; color: var(--text); }
+  .vrow.shown { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; }
+  .vrow b { font-weight: 600; overflow-wrap: anywhere; }
+  .vrow .sub { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .vrow .live { color: var(--ok); }
+  .vrow button { padding: 4px 10px; font-size: 13px; }
+  .progress { margin-top: 14px; }
+  .bar { height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--line); }
+  .bar > span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .1s; }
+  #stage { font-size: 13px; color: var(--muted); margin-top: 6px; min-height: 1.5em; }
+  pre#log {
+    margin: 0; max-height: 220px; overflow: auto; font-family: var(--mono); font-size: 12.5px;
+    white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted);
+  }
+  pre#log .err { color: var(--danger); }
+  .hint { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; }
+  @media (max-width: 520px) {
+    header, main { padding-left: 16px; padding-right: 16px; }
+    .lcd { margin: 7px auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>LCD スライドショー転送</h1>
+  <span id="connPill" class="pill">未接続</span>
+  <span class="spacer"></span>
+  <button id="btnConnect" class="primary">デバイスに接続</button>
+  <button id="btnDisconnect" hidden>切断</button>
+</header>
+
+<div id="noUsb" class="warn" hidden></div>
+
+<main>
+  <section class="card">
+    <h2>1. 画像を用意</h2>
+    <div id="drop" class="drop">
+      <span>画像をここにドロップ</span>
+      <label class="btn">ファイルを選択<input id="file" type="file" accept="image/*"></label>
+      <button id="btnPattern">テストパターン</button>
+    </div>
+    <div class="prep">
+      <div class="lcdwrap">
+        <canvas id="preview" class="lcd" width="320" height="240" tabindex="0"
+                aria-label="LCD での見え方（RGB565 に減色済み）。ドラッグで移動、ホイールで拡大縮小"></canvas>
+        <div class="lcdhint">ドラッグで移動・ホイール（2本指）で拡大縮小・ダブルクリックでリセット<br>矢印キーで移動（Shift で10px）、+ / − で拡大縮小、0 でリセット</div>
+      </div>
+      <div class="opts">
+        <div class="row"><span>合わせ方</span>
+          <div><select id="fit">
+            <option value="cover">切り抜き（画面いっぱい）</option>
+            <option value="contain">全体を収める</option>
+            <option value="stretch">引き伸ばし</option>
+          </select></div>
+        </div>
+        <div class="row"><span>拡大</span>
+          <div><input id="zoom" type="range" min="-200" max="300" step="1" value="0" aria-label="拡大率">
+          <span id="zoomVal" class="meta">1.00×</span>
+          <button id="btnReset" title="拡大と移動を元に戻す">リセット</button></div>
+        </div>
+        <div class="row"><span>余白の色</span><div><input id="bg" type="color" value="#000000"></div></div>
+        <div class="row"><span>回転</span>
+          <div><button id="btnRotL" title="左に90°">⟲ 90°</button>
+          <button id="btnRotR" title="右に90°">⟳ 90°</button></div>
+        </div>
+        <div class="row"><span>形式</span>
+          <div><select id="format">
+            <option value="1">BC1 圧縮</option>
+            <option value="4">BC1 8x4 圧縮</option>
+            <option value="6">BC1 8x8 圧縮</option>
+            <option value="0">無圧縮 RGB565</option>
+          </select></div>
+        </div>
+        <div class="row"><span>減色</span>
+          <div><label class="inline"><input id="dither" type="checkbox" checked> ディザリング</label>
+          <span id="ditherNote" class="meta" hidden>（無圧縮のみ）</span></div>
+        </div>
+        <div class="row"><span>置き場所</span>
+          <div><select id="place">
+            <option value="auto">自動（空いている場所）</option>
+            <option value="slot">スロットを指定</option>
+          </select>
+          <input id="slot" type="number" min="0" max="127" step="1" value="0" class="num" hidden></div>
+        </div>
+        <div class="row"><span>名前</span><div><input id="name" type="text" maxlength="64" placeholder="保存する名前"></div></div>
+        <div id="prepMeta" class="meta">画像が選ばれていません</div>
+        <div id="placeMeta" class="meta"></div>
+        <div class="vbtns"><button id="btnWrite" class="primary" disabled>デバイスに書き込み</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="vidCard">
+    <h2>2. 動画を用意</h2>
+    <div id="vdrop" class="drop">
+      <span>動画をここにドロップ</span>
+      <label class="btn">ファイルを選択<input id="vfile" type="file" accept="video/*"></label>
+    </div>
+    <!-- decoder only: kept rendered (off screen) so seeks always produce a frame to draw -->
+    <video id="vsrc" class="offscreen" muted playsinline preload="auto"></video>
+    <div class="prep">
+      <div class="lcdwrap">
+        <canvas id="vpreview" class="lcd still" width="320" height="240"
+                aria-label="動画の LCD での見え方（BC1 に変換済み）"></canvas>
+        <div class="vctl">
+          <button id="btnVPlay" disabled>▶ 再生</button>
+          <input id="vpos" type="range" min="0" max="0" value="0" disabled aria-label="フレーム">
+          <span id="vposVal" class="meta">–</span>
+        </div>
+      </div>
+      <div class="opts">
+        <div class="row"><span>合わせ方</span>
+          <div><select id="vfit">
+            <option value="cover">切り抜き（画面いっぱい）</option>
+            <option value="contain">全体を収める</option>
+            <option value="stretch">引き伸ばし</option>
+          </select></div>
+        </div>
+        <div class="row"><span>余白の色</span><div><input id="vbg" type="color" value="#000000"></div></div>
+        <div class="row"><span>fps</span>
+          <div><select id="vfps">
+            <option value="30">30</option>
+            <option value="20">20</option>
+            <option value="15" selected>15（既定）</option>
+            <option value="10">10</option>
+            <option value="5">5</option>
+          </select></div>
+        </div>
+        <div class="row"><span>形式</span>
+          <div><select id="vformat">
+            <option value="2">BC1 圧縮</option>
+            <option value="5">BC1 8x4 圧縮</option>
+            <option value="7">BC1 8x8 圧縮</option>
+          </select>
+          <span class="hint">（8x4 / 8x8 は小さく長く入るが、色が粗い）</span></div>
+        </div>
+        <div class="row"><span>範囲</span>
+          <div>開始 <input id="vstart" type="number" min="0" step="0.1" value="0" class="num"> 秒
+          長さ <input id="vdur" type="number" min="0" step="0.1" placeholder="最後まで" class="num"> 秒</div>
+        </div>
+        <div class="row"><span>置き場所</span>
+          <div><select id="vplace">
+            <option value="auto">自動（空いている場所）</option>
+            <option value="zero">スロット 0 から（全域。重なるものは消えます）</option>
+            <option value="slot">スロットを指定</option>
+          </select>
+          <input id="vslot" type="number" min="0" max="127" step="1" value="16" class="num" hidden></div>
+        </div>
+        <div class="row"><span>再生回数</span>
+          <div><input id="vloops" type="number" min="0" max="255" step="1" value="1" class="num"> 回
+          <span class="hint">（スライドショーで次へ進むまで。0 = ずっと再生）</span></div>
+        </div>
+        <div class="row"><span>名前</span><div><input id="vname" type="text" maxlength="64" placeholder="動画の名前"></div></div>
+        <div id="vmeta" class="meta">動画が選ばれていません</div>
+        <div class="vbtns">
+          <button id="btnVConvert" disabled>変換</button>
+          <button id="btnVCancel" hidden>中止</button>
+          <button id="btnVWrite" class="primary" disabled>デバイスに書き込み</button>
+        </div>
+        <div class="bar"><span id="vbar"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="devCard">
+    <h2>3. デバイス</h2>
+    <dl class="info">
+      <dt>外付け Flash</dt><dd id="iFlash">–</dd>
+      <dt>LCD</dt><dd id="iLcd">–</dd>
+      <dt>起動から</dt><dd id="iUptime">–</dd>
+      <dt>状態</dt><dd id="iState">–</dd>
+    </dl>
+    <div class="interval">
+      <span>表示間隔</span>
+      <input id="interval" type="number" min="0" step="0.5" value="5"> 秒
+      <button id="btnInterval">適用</button>
+      <button id="btnPause">一時停止</button>
+    </div>
+    <h3 class="sub3">保存してあるもの</h3>
+    <div id="slotmap" class="slotmap" aria-label="スロットの使用状況（128 スロット）"></div>
+    <div class="legend"><span class="img"></span>静止画 <span class="vid"></span>動画 <span></span>空き</div>
+    <div id="items" class="videos"></div>
+    <p class="hint">静止画も動画も、空いているスロットに続けて置きます（合わせて最大 20 個）。「上書き」は、「1. 画像を用意」の画像でその項目を置き換えます。行に画像ファイルをドロップしても上書きできます。サムネイルは、このブラウザで書き込んだものだけ表示されます。</p>
+    <div class="progress">
+      <div class="bar"><span id="bar"></span></div>
+      <div id="stage"></div>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>ログ</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<script src="slides-core.js"></script>
+<script>
+"use strict";
+const C = SlidesCore;
+const $ = (id) => document.getElementById(id);
+/* LCD size = picture size. Follows the device (GET_INFO lcd_w / lcd_h, see setLcdSize) and is
+ * remembered for the next visit; 320x240 until a device was seen. */
+const LCD_KEY = "ch32slides.lcd";
+let W = 320, H = 240;
+try {
+  const m = /^(\d+)x(\d+)$/.exec(localStorage.getItem(LCD_KEY) || "");
+  if (m && +m[1] % 4 === 0 && +m[2] % 4 === 0) { W = +m[1]; H = +m[2]; }
+} catch (_) {}
+
+/* ------------------------------------------------------------------ */
+/* Log / UI helpers                                                    */
+/* ------------------------------------------------------------------ */
+function log(msg, isErr = false) {
+  const t = new Date().toLocaleTimeString();
+  const line = document.createElement("div");
+  line.textContent = `[${t}] ${msg}`;
+  if (isErr) line.className = "err";
+  const el = $("log");
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+function setProgress(frac, text) {
+  $("bar").style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`;
+  $("stage").textContent = text || "";
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ------------------------------------------------------------------ */
+/* Image preparation                                                   */
+/* ------------------------------------------------------------------ */
+let srcImage = null;       // ImageBitmap or canvas (test pattern)
+let isPattern = false;
+let rotation = 0;          // quarter turns, clockwise
+let zoom = 1;              // multiplier on top of the fit mode
+let panX = 0, panY = 0;    // offset of the image center from the LCD center [LCD px]
+let prepared = null;       // { data: Uint8Array, crc, name, format, w, h }
+
+const ZOOM_MIN = 0.25, ZOOM_MAX = 8;
+const maxSrcSide = () => Math.max(W, H) * ZOOM_MAX; // pre-scale big photos: short side <= 8 x LCD
+
+function drawPattern(ctx) {
+  const bars = ["#fff", "#ff0", "#0ff", "#0f0", "#f0f", "#f00", "#00f", "#000"];
+  const top = H / 2;
+  bars.forEach((c, i) => {
+    ctx.fillStyle = c;
+    const x0 = Math.floor((i * W) / bars.length), x1 = Math.floor(((i + 1) * W) / bars.length);
+    ctx.fillRect(x0, 0, x1 - x0, top);
+  });
+  const rows = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]];
+  const band = (H - top) / rows.length;
+  rows.forEach(([r, g, b], k) => {
+    for (let x = 0; x < W; x++) {
+      const v = Math.round((x * 255) / (W - 1));
+      ctx.fillStyle = `rgb(${v * r},${v * g},${v * b})`;
+      ctx.fillRect(x, top + k * band, 1, band);
+    }
+  });
+  ctx.fillStyle = "#f00"; ctx.fillRect(4, 4, 24, 24);
+  ctx.fillStyle = "#0f0"; ctx.fillRect(W - 28, 4, 24, 24);
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 1; ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+  const label = ($("name").value || "TEST").slice(0, 12);
+  ctx.font = "bold 34px system-ui, sans-serif";
+  const tw = ctx.measureText(label).width;
+  ctx.fillStyle = "#000"; ctx.fillRect((W - tw) / 2 - 8, top - 50, tw + 16, 44);
+  ctx.fillStyle = "#fff"; ctx.textBaseline = "middle"; ctx.fillText(label, (W - tw) / 2, top - 28);
+}
+
+function renderPrepared() {
+  if (!srcImage) return;
+  const work = document.createElement("canvas");
+  work.width = W; work.height = H;
+  const ctx = work.getContext("2d", { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = $("bg").value;
+  ctx.fillRect(0, 0, W, H);
+
+  const turned = rotation % 2 === 1;
+  const iw = turned ? srcImage.height : srcImage.width;   // size after rotation
+  const ih = turned ? srcImage.width : srcImage.height;
+  const fit = $("fit").value;
+  let sx = W / iw, sy = H / ih;
+  if (fit === "cover") sx = sy = Math.max(sx, sy);
+  else if (fit === "contain") sx = sy = Math.min(sx, sy);
+  sx *= zoom; sy *= zoom;
+  ctx.save();
+  ctx.translate(W / 2 + panX, H / 2 + panY);
+  ctx.rotate((rotation * Math.PI) / 2);
+  // after rotation the drawing axes are swapped for odd turns
+  const dw = (turned ? ih * sy : iw * sx), dh = (turned ? iw * sx : ih * sy);
+  ctx.drawImage(srcImage, -dw / 2, -dh / 2, dw, dh);
+  ctx.restore();
+
+  const rgba = ctx.getImageData(0, 0, W, H).data;
+  const format = selectedFormat();
+  let data, panel; // bytes to write, RGB565 BE as the panel will show it
+  const blk = C.blockShape(format);
+  if (blk) {
+    data = C.bc1Encode(rgba, W, H, ...blk);  // from the 8-bit image, no dithering
+    panel = C.bc1Decode(data, W, H, ...blk);
+  } else {
+    data = panel = C.rgbaToRgb565BE(rgba, W, H, $("dither").checked);
+  }
+  const crc = C.crc32(data);
+  const pv = $("preview").getContext("2d");
+  pv.putImageData(new ImageData(C.rgb565BEToRgba(panel, W, H), W, H), 0, 0);
+  prepared = { data, crc, name: $("name").value.trim() || "image", format, w: W, h: H };
+  const sgn = (v) => (v >= 0 ? "+" : "−") + Math.abs(Math.round(v));
+  const span = C.itemSpan(data.length);
+  $("prepMeta").textContent =
+    `${W}×${H} ${C.FORMAT_NAMES[format]}  ${data.length.toLocaleString()} bytes（${span} スロット）  CRC ${C.hex32(crc)}\n` +
+    `拡大 ${zoom.toFixed(2)}×  移動 (${sgn(panX)}, ${sgn(panY)})  回転 ${rotation * 90}°`;
+  updateButtons();
+}
+
+/* Coalesce re-renders (drag / wheel fire much faster than needed) */
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; renderPrepared(); });
+}
+
+function makePatternCanvas() {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  drawPattern(c.getContext("2d"));
+  return c;
+}
+
+async function loadFile(file) {
+  if (file && file.type.startsWith("video/")) { loadVideoFile(file); return false; } // -> 2. 動画を用意
+  if (!file || !file.type.startsWith("image/")) { log("画像ファイルではありません", true); return false; }
+  let bmp;
+  try {
+    bmp = await createImageBitmap(file);
+    const orig = `${bmp.width}×${bmp.height}`;
+    const k = maxSrcSide() / Math.min(bmp.width, bmp.height);
+    if (k < 1) { // keep zoom/drag smooth with large photos
+      const small = await createImageBitmap(bmp, {
+        resizeWidth: Math.round(bmp.width * k), resizeHeight: Math.round(bmp.height * k), resizeQuality: "high",
+      });
+      bmp.close();
+      bmp = small;
+    }
+    log(`画像を読み込み: ${file.name} (${orig}${k < 1 ? ` → ${bmp.width}×${bmp.height}` : ""})`);
+  } catch (e) {
+    log(`画像を読み込めません: ${file.name} (${e.message})`, true);
+    return false;
+  }
+  if (srcImage && srcImage.close) srcImage.close();
+  srcImage = bmp;
+  isPattern = false;
+  rotation = 0;
+  resetView(false);
+  $("name").value = file.name.replace(/\.[^.]+$/, "");
+  renderPrepared();
+  return true;
+}
+
+$("file").addEventListener("change", (e) => { loadFile(e.target.files[0]); e.target.value = ""; });
+$("btnPattern").addEventListener("click", () => {
+  if (!$("name").value) $("name").value = "TEST";
+  if (srcImage && srcImage.close) srcImage.close();
+  srcImage = makePatternCanvas();
+  isPattern = true;
+  rotation = 0;
+  resetView(false);
+  renderPrepared();
+});
+const selectedFormat = () => Number($("format").value);
+function syncFormatUi() {
+  const bc1 = !!C.blockShape(selectedFormat());
+  $("dither").disabled = bc1;
+  $("ditherNote").hidden = !bc1;
+}
+/* Format choices with the size they take at the current LCD size */
+function syncFormatLabels() {
+  const kb = (n) => `${n >= 100000 ? Math.round(n / 1000) : (n / 1000).toFixed(1)}KB`;
+  const label = (f, text) => {
+    const n = C.imageLength(f, W, H);
+    $("format").querySelector(`option[value="${f}"]`).textContent = `${text}（${kb(n)}・${C.itemSpan(n)} スロット）`;
+  };
+  label(C.FMT_BC1, "BC1 圧縮");
+  label(C.FMT_BC1_8X4, "BC1 8x4 圧縮");
+  label(C.FMT_BC1_8X8, "BC1 8x8 圧縮");
+  label(C.FMT_RGB565_BE, "無圧縮 RGB565");
+  const vlabel = (f, text) => {
+    const n = C.imageLength(f, W, H);
+    $("vformat").querySelector(`option[value="${f}"]`).textContent =
+      `${text}（1 フレーム ${kb(n)}、最長 ${C.itemFit(C.TOTAL_SLOTS, n)} フレーム）`;
+  };
+  vlabel(C.FMT_VIDEO_BC1, "BC1 圧縮");
+  vlabel(C.FMT_VIDEO_BC1_8X4, "BC1 8x4 圧縮");
+  vlabel(C.FMT_VIDEO_BC1_8X8, "BC1 8x8 圧縮");
+}
+/* The firmware decodes `format` (GET_INFO formats; older firmware: BC1 and RGB565 only) */
+function checkFormat(format) {
+  if (info && !(info.formats & (1 << format)))
+    throw new Error(`このファームは ${C.FORMAT_NAMES[format]} に対応していません。ファームを更新してください`);
+}
+["fit", "bg", "dither"].forEach((id) => $(id).addEventListener("input", scheduleRender));
+$("format").addEventListener("input", () => { syncFormatUi(); scheduleRender(); });
+syncFormatUi();
+$("name").addEventListener("input", () => {
+  if (isPattern) { srcImage = makePatternCanvas(); scheduleRender(); }
+  else if (prepared) prepared.name = $("name").value.trim() || "image";
+});
+$("btnRotL").addEventListener("click", () => { rotation = (rotation + 3) % 4; scheduleRender(); });
+$("btnRotR").addEventListener("click", () => { rotation = (rotation + 1) % 4; scheduleRender(); });
+
+/* ------------------------------------------------------------------ */
+/* Zoom / pan                                                          */
+/* ------------------------------------------------------------------ */
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function syncZoomUi() {
+  $("zoom").value = Math.round(Math.log2(zoom) * 100);
+  $("zoomVal").textContent = `${zoom.toFixed(2)}×`;
+}
+
+/* Zoom to z keeping the image point under LCD position p fixed */
+function zoomAt(p, z) {
+  z = clamp(z, ZOOM_MIN, ZOOM_MAX);
+  const k = z / zoom;
+  panX = p.x - W / 2 - (p.x - W / 2 - panX) * k;
+  panY = p.y - H / 2 - (p.y - H / 2 - panY) * k;
+  zoom = z;
+  syncZoomUi();
+  scheduleRender();
+}
+
+function resetView(render = true) {
+  zoom = 1; panX = 0; panY = 0;
+  syncZoomUi();
+  if (render) scheduleRender();
+}
+
+const center = () => ({ x: W / 2, y: H / 2 });
+$("zoom").addEventListener("input", (e) => zoomAt(center(), 2 ** (e.target.value / 100)));
+$("btnReset").addEventListener("click", () => resetView());
+
+(function setupPreviewGestures() {
+  const pv = $("preview");
+  const pointers = new Map(); // pointerId -> last position in LCD px
+  const toLcd = (e) => {
+    const r = pv.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) * W) / r.width, y: ((e.clientY - r.top) * H) / r.height };
+  };
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+  pv.addEventListener("pointerdown", (e) => {
+    if (!srcImage) return;
+    try { pv.setPointerCapture(e.pointerId); } catch (_) {}
+    pv.focus({ preventScroll: true });
+    pointers.set(e.pointerId, toLcd(e));
+    pv.classList.add("dragging");
+    e.preventDefault();
+  });
+  pv.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const p = toLcd(e);
+    if (pointers.size === 1) {
+      const q = pointers.get(e.pointerId);
+      panX += p.x - q.x;
+      panY += p.y - q.y;
+      pointers.set(e.pointerId, p);
+      scheduleRender();
+      return;
+    }
+    // two fingers: pan with the midpoint, zoom with the distance
+    const [ida, idb] = [...pointers.keys()];
+    const a0 = pointers.get(ida), b0 = pointers.get(idb);
+    pointers.set(e.pointerId, p);
+    const a1 = pointers.get(ida), b1 = pointers.get(idb);
+    const m0 = mid(a0, b0), m1 = mid(a1, b1);
+    panX += m1.x - m0.x;
+    panY += m1.y - m0.y;
+    const d0 = dist(a0, b0);
+    if (d0 > 2) zoomAt(m1, (zoom * dist(a1, b1)) / d0);
+    else scheduleRender();
+  });
+  const end = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size === 0) pv.classList.remove("dragging");
+  };
+  pv.addEventListener("pointerup", end);
+  pv.addEventListener("pointercancel", end);
+
+  pv.addEventListener("wheel", (e) => {
+    if (!srcImage) return;
+    e.preventDefault();
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY; // lines -> px
+    zoomAt(toLcd(e), zoom * Math.exp(-dy * 0.0015));
+  }, { passive: false });
+
+  pv.addEventListener("dblclick", () => { if (srcImage) resetView(); });
+
+  pv.addEventListener("keydown", (e) => {
+    if (!srcImage) return;
+    const step = e.shiftKey ? 10 : 1;
+    switch (e.key) {
+      case "ArrowLeft": panX -= step; break;
+      case "ArrowRight": panX += step; break;
+      case "ArrowUp": panY -= step; break;
+      case "ArrowDown": panY += step; break;
+      case "+": case "=": zoomAt(center(), zoom * 1.1); e.preventDefault(); return;
+      case "-": case "_": zoomAt(center(), zoom / 1.1); e.preventDefault(); return;
+      case "0": resetView(); e.preventDefault(); return;
+      default: return;
+    }
+    e.preventDefault();
+    scheduleRender();
+  });
+
+  // A file dropped on the preview loads it as well
+  setupDrop(pv, loadFile);
+})();
+
+function setupDrop(el, onFile) {
+  el.addEventListener("dragover", (e) => { e.preventDefault(); el.classList.add("over"); });
+  el.addEventListener("dragleave", () => el.classList.remove("over"));
+  el.addEventListener("drop", (e) => {
+    e.preventDefault(); el.classList.remove("over");
+    const f = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) onFile(f);
+  });
+}
+setupDrop($("drop"), loadFile);
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => e.preventDefault());
+
+/* ------------------------------------------------------------------ */
+/* Thumbnails (cached per CRC in this browser)                         */
+/* ------------------------------------------------------------------ */
+const thumbKey = (crc) => `ch32slides.thumb.${C.hex32(crc)}`;
+function saveThumb(crc, url = $("preview").toDataURL("image/jpeg", 0.85)) {
+  try { localStorage.setItem(thumbKey(crc), url); } catch (_) {}
+}
+function loadThumb(crc) {
+  try { return localStorage.getItem(thumbKey(crc)); } catch (_) { return null; }
+}
+
+/* ------------------------------------------------------------------ */
+/* WebUSB                                                              */
+/* ------------------------------------------------------------------ */
+let dev = null;
+let info = null;
+let status = null;
+let slotMap = new Array(C.TOTAL_SLOTS).fill(null); // first slot of the item covering each slot
+let items = new Map();                             // first slot -> header, everything stored
+let busy = false;
+
+class StallError extends Error {}
+
+/* Serialize device operations (polling vs. user actions) */
+let chain = Promise.resolve();
+function exclusive(fn) {
+  const p = chain.then(fn);
+  chain = p.catch(() => {});
+  return p;
+}
+
+const setup = (request, value = 0, index = 0) =>
+  ({ requestType: "vendor", recipient: "device", request, value, index });
+
+async function ctrlIn(req, len, value = 0, index = 0) {
+  const r = await dev.controlTransferIn(setup(req, value, index), len);
+  if (r.status !== "ok") throw new StallError(`要求 0x${req.toString(16)} が拒否されました (${r.status})`);
+  return r.data;
+}
+async function ctrlOut(req, value = 0, index = 0, data) {
+  const r = data
+    ? await dev.controlTransferOut(setup(req, value, index), data)
+    : await dev.controlTransferOut(setup(req, value, index));
+  if (r.status !== "ok") throw new StallError(`要求 0x${req.toString(16)} が拒否されました (${r.status})`);
+}
+const getInfo = async () => C.parseInfo(await ctrlIn(C.REQ.GET_INFO, 40));
+const getStatus = async () => C.parseStatus(await ctrlIn(C.REQ.GET_STATUS, 32));
+const getSlot = async (i) => C.parseHeader(await ctrlIn(C.REQ.GET_SLOT, 64, 0, i));
+const getMap = async () => C.parseMap(await ctrlIn(C.REQ.GET_MAP, C.TOTAL_SLOTS));
+
+async function openDevice(d) {
+  await d.open();
+  if (!d.configuration) await d.selectConfiguration(1);
+  await d.claimInterface(C.INTERFACE);
+  dev = d;
+  const i = await getInfo();
+  if (i.magic !== C.INFO_MAGIC || i.proto !== C.PROTO_VERSION) {
+    dev = null;
+    await d.close();
+    throw new Error(i.magic !== C.INFO_MAGIC
+      ? "想定外のファームウェアです（GET_INFO の識別子が一致しません）"
+      : `ファームウェアのプロトコル版 (${i.proto}) がこのページ (${C.PROTO_VERSION}) と違います。両方を更新してください`);
+  }
+  log(`接続: ${d.productName || "device"} (S/N ${d.serialNumber || "-"})`);
+  setLcdSize(i.lcdW, i.lcdH);
+  await refresh(true);
+}
+
+async function connect() {
+  try {
+    const d = await navigator.usb.requestDevice({ filters: [{ vendorId: C.VID, productId: C.PID }] });
+    await exclusive(() => openDevice(d));
+  } catch (e) {
+    if (e.name !== "NotFoundError") log(`接続できません: ${e.message}`, true);
+  }
+  updateAll();
+}
+
+async function disconnect() {
+  const d = dev;
+  dev = null; info = null; status = null;
+  if (d) { try { await d.close(); } catch (_) {} }
+  log("切断しました");
+  updateAll();
+}
+
+async function refresh(withSlots) {
+  if (!dev) return;
+  const prevGen = info ? info.mapGen : -1;
+  info = await getInfo();
+  status = await getStatus();
+  if (withSlots || info.mapGen !== prevGen) {
+    slotMap = await getMap();
+    const heads = new Map();
+    for (const first of [...new Set(slotMap.filter((x) => x !== null))].sort((a, b) => a - b)) {
+      const h = await getSlot(first);
+      if (h) heads.set(first, h);
+    }
+    items = heads;
+  }
+  updateAll();
+}
+
+/* ------------------------------------------------------------------ */
+/* Device operations                                                   */
+/* ------------------------------------------------------------------ */
+async function waitState(targets, timeoutMs, label) {
+  const t0 = performance.now();
+  for (;;) {
+    const st = await getStatus();
+    if (st.state === C.ST.ERROR) throw new Error(`${label}: ${C.ERROR_NAMES[st.error] || st.error}`);
+    if (targets.includes(st.state)) return st;
+    if (performance.now() - t0 > timeoutMs) throw new Error(`${label}: タイムアウト（状態 ${C.STATE_NAMES[st.state]}）`);
+    await sleep(50);
+  }
+}
+
+/* First slot asked for by a "置き場所" setting (null: automatic) */
+function placeFirst(selectId, slotId) {
+  const mode = $(selectId).value;
+  return mode === "zero" ? 0
+    : mode === "slot" ? clamp(Math.floor(Number($(slotId).value) || 0), 0, C.TOTAL_SLOTS - 1) : null;
+}
+
+/* Placement of a still of `len` bytes ({ first, avail, fit } or null: nothing free) */
+const stillPlan = (len, first = placeFirst("place", "slot")) => C.planItem(slotMap, { first, frames: 1, frameBytes: len });
+
+/* Why a still cannot be written there (null: it can) */
+function stillProblem(plan, len, explicit) {
+  const span = C.itemSpan(len);
+  if (!plan) return "空いているスロットがありません。どれかを削除するか、置き場所を指定してください";
+  if (plan.fit < 1) {
+    return explicit ? `スロット ${plan.first} からでは入りません（${span} スロット使います）`
+      : `${span} スロット続けて空いている場所がありません。どれかを削除するか、置き場所を指定してください`;
+  }
+  if (info && C.keptItems(items, plan.first, span).length >= info.maxItems) {
+    return `すでに ${info.maxItems} 個あります。どれかを削除してください`;
+  }
+  return null;
+}
+
+const describeGone = (gone) => gone.map((g) =>
+  `${g.header.video ? "動画" : "静止画"} スロット ${g.first}「${g.header.name}」`).join("\n");
+
+/* Write the prepared still image: where "置き場所" says, or over the item at `overFirst` */
+function writeStill(overFirst = null) {
+  if (!prepared || !dev || busy) return;
+  const img = prepared;
+  return exclusive(async () => {
+    busy = true; updateButtons();
+    try {
+      await refresh(true);
+      if (!info.flashOk) throw new Error("デバイスに外付け Flash がありません");
+      if (info.lcdW !== img.w || info.lcdH !== img.h) {
+        throw new Error(`画像は ${img.w}×${img.h}、LCD は ${info.lcdW}×${info.lcdH} です。画像を用意し直してください`);
+      }
+      checkFormat(img.format);
+      const explicit = overFirst !== null || placeFirst("place", "slot") !== null;
+      const plan = overFirst !== null ? stillPlan(img.data.length, overFirst) : stillPlan(img.data.length);
+      const problem = stillProblem(plan, img.data.length, explicit);
+      if (problem) throw new Error(problem);
+      const span = C.itemSpan(img.data.length);
+      const gone = C.overlappedItems(slotMap, items, plan.first, span);
+      if (gone.length && !confirm(`次のものを上書き（削除）します。よろしいですか？\n${describeGone(gone)}`)) {
+        log("書き込みを取りやめました");
+        return;
+      }
+      const begin = C.packWriteBegin({
+        slot: plan.first, format: img.format, width: img.w, height: img.h, length: img.data.length, crc: img.crc,
+        name: img.name,
+      });
+      log(`スロット ${plan.first}〜${plan.first + span - 1} に書き込み: "${img.name}" ${C.FORMAT_NAMES[img.format]} ` +
+          `${img.data.length} bytes, CRC ${C.hex32(img.crc)}`);
+      await sendItem(begin, img.data);
+      saveThumbFor(img);
+      setProgress(1, `スロット ${plan.first} に書き込みました`);
+    } catch (e) {
+      await writeFailed(e);
+    } finally {
+      busy = false;
+      try { await refresh(true); } catch (_) {}
+      updateButtons();
+    }
+  });
+}
+
+/* WRITE_BEGIN -> wait for RECEIVING -> Bulk OUT -> wait for DONE, with progress and timings.
+ * The item's blocks are erased while it is received (the device NAKs meanwhile). */
+async function sendItem(begin, data) {
+  const t0 = performance.now();
+  setProgress(0, "準備中（重なるものの削除・消去）…");
+  try {
+    await ctrlOut(C.REQ.WRITE_BEGIN, 0, 0, begin);
+  } catch (e) {
+    if (e instanceof StallError) throw new Error("デバイスが書き込みを受け付けませんでした（処理中か、パラメータが不正）");
+    throw e;
+  }
+  await waitState([C.ST.RECEIVING], 30000, "消去");
+  const t1 = performance.now();
+
+  const CHUNK = 4096; // every transfer but the last must be a multiple of 64 bytes
+  for (let off = 0; off < data.length; off += CHUNK) {
+    const part = data.subarray(off, Math.min(off + CHUNK, data.length));
+    const r = await dev.transferOut(C.EP_BULK_OUT, part);
+    if (r.status !== "ok") throw new Error(`転送エラー (${r.status})`);
+    const sent = off + part.length;
+    const kb = data.length > 1 << 20 ? `（${(sent / 1048576).toFixed(2)} / ${(data.length / 1048576).toFixed(2)} MB）` : "";
+    setProgress(sent / data.length, `転送中… ${Math.round((sent / data.length) * 100)}%${kb}`);
+  }
+  const t2 = performance.now();
+
+  setProgress(1, "照合中…");
+  await waitState([C.ST.DONE], 60000, "照合");
+  const t3 = performance.now();
+
+  const kbs = data.length / 1024 / ((t2 - t1) / 1000);
+  log(`完了: 準備 ${((t1 - t0) / 1000).toFixed(2)}s, 転送 ${((t2 - t1) / 1000).toFixed(2)}s (${kbs.toFixed(0)} KB/s), ` +
+      `照合 ${((t3 - t2) / 1000).toFixed(2)}s, 合計 ${((t3 - t0) / 1000).toFixed(2)}s`);
+}
+
+async function writeFailed(e) {
+  log(`書き込み失敗: ${e.message}`, true);
+  setProgress(0, "失敗しました");
+  try {
+    const st = await getStatus();
+    if ([C.ST.ERASING, C.ST.RECEIVING, C.ST.VERIFYING].includes(st.state)) await ctrlOut(C.REQ.ABORT);
+  } catch (_) {}
+}
+
+/* The thumbnail is taken from the preview canvas, which shows `img` unless it changed meanwhile */
+function saveThumbFor(img) {
+  if (prepared && prepared.crc === img.crc) saveThumb(img.crc);
+}
+
+function showSlot(slot) {
+  return exclusive(async () => {
+    try { await ctrlOut(C.REQ.SHOW, 0, slot); log(`スロット ${slot} を表示`); await sleep(150); await refresh(false); }
+    catch (e) { log(`表示できません: ${e.message}`, true); }
+  });
+}
+
+function deleteItem(s) {
+  const first = s.slot;
+  const what = (s.video ? "動画 " : "") + (s.span > 1 ? `スロット ${first}〜${first + s.span - 1}` : `スロット ${first}`);
+  if (!confirm(`${what}「${s.name}」を削除しますか？`)) return;
+  return exclusive(async () => {
+    try {
+      await ctrlOut(C.REQ.DELETE, 0, first);
+      await sleep(400); // 4KB sector erase, max 300ms
+      log(`${what} を削除`);
+      await refresh(true);
+    } catch (e) { log(`削除できません: ${e.message}`, true); }
+  });
+}
+
+function setIntervalMs(ms) {
+  return exclusive(async () => {
+    try {
+      await ctrlOut(C.REQ.SET_INTERVAL, ms & 0xffff, (ms >>> 16) & 0xffff);
+      log(ms ? `表示間隔を ${ms / 1000} 秒に設定` : "スライドショーを一時停止");
+      await refresh(false);
+    } catch (e) { log(`設定できません: ${e.message}`, true); }
+  });
+}
+
+$("btnConnect").addEventListener("click", connect);
+$("btnDisconnect").addEventListener("click", () => exclusive(disconnect));
+$("btnInterval").addEventListener("click", () => {
+  const sec = parseFloat($("interval").value);
+  if (!(sec >= 0)) return;
+  setIntervalMs(Math.round(sec * 1000));
+});
+$("btnPause").addEventListener("click", () => setIntervalMs(0));
+$("btnWrite").addEventListener("click", () => writeStill());
+for (const id of ["place", "slot"]) $(id).addEventListener("input", updateButtons);
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+/* Where the prepared still goes, as text under the image settings */
+function updatePlaceMeta() {
+  const el = $("placeMeta");
+  if (!prepared) { el.textContent = ""; return; }
+  if (!dev || !info) { el.textContent = "置き場所: 接続すると表示します"; return; }
+  if (info.lcdW !== prepared.w || info.lcdH !== prepared.h) { el.textContent = ""; return; }
+  const len = prepared.data.length, span = C.itemSpan(len), first = placeFirst("place", "slot");
+  const plan = stillPlan(len, first);
+  const problem = stillProblem(plan, len, first !== null);
+  if (problem) { el.textContent = `置き場所: ${problem}`; return; }
+  const gone = C.overlappedItems(slotMap, items, plan.first, span);
+  el.textContent = `置き場所: スロット ${plan.first}〜${plan.first + span - 1}` +
+    (gone.length ? `\n上書きで消えるもの: ${gone.map((g) => `${g.header.video ? "動画" : "静止画"} ${g.first}`).join(", ")}` : "");
+}
+
+function updateButtons() {
+  const on = !!dev;
+  $("btnConnect").hidden = on;
+  $("btnDisconnect").hidden = !on;
+  for (const id of ["btnInterval", "btnPause"]) $(id).disabled = !on || busy;
+  $("btnWrite").disabled = !on || busy || !prepared || (info && !info.flashOk);
+  $("slot").hidden = $("place").value !== "slot";
+  updatePlaceMeta();
+  renderItems();
+  updateVideoUi();
+}
+
+function updateAll() {
+  const on = !!dev;
+  const pill = $("connPill");
+  pill.textContent = on ? "接続中" : "未接続";
+  pill.classList.toggle("on", on);
+  if (on && info) {
+    $("iFlash").textContent = info.flashOk
+      ? `${({ 0x1f8701: "AT25SF321B", 0x9d4013: "IS25LP040E" })[info.jedec] ?? "SPI Flash"} (JEDEC ${info.jedec.toString(16).toUpperCase().padStart(6, "0")})`
+      : `見つかりません (JEDEC ${info.jedec.toString(16)})`;
+    $("iLcd").textContent = `${info.lcdW}×${info.lcdH}, 全 ${info.totalSlots} スロット × ${info.slotSize / 1024} KB` +
+      `（静止画と動画を合わせて最大 ${info.maxItems} 個）`;
+    $("iUptime").textContent = `${(info.uptimeMs / 1000).toFixed(0)} 秒`;
+    if (document.activeElement !== $("interval")) {
+      $("interval").value = info.intervalMs ? info.intervalMs / 1000 : 0;
+    }
+  } else {
+    for (const id of ["iFlash", "iLcd", "iUptime"]) $(id).textContent = "–";
+  }
+  if (on && status) {
+    let s = C.STATE_NAMES[status.state] || status.state;
+    if (status.state === C.ST.ERROR) s += `（${C.ERROR_NAMES[status.error] || status.error}）`;
+    if (info && info.intervalMs === 0) s += " / スライドショー停止中";
+    if (status.drawUs) s += ` / 描画 ${(status.drawUs / 1000).toFixed(1)}ms（最大 ${(status.drawMaxUs / 1000).toFixed(1)}ms）`;
+    $("iState").textContent = s;
+  } else {
+    $("iState").textContent = "–";
+  }
+  updateButtons();
+}
+
+/* Slot map (128 cells) and the list of stored items. The list is rebuilt only when what it
+ * shows changes (the 2 s polling would otherwise disturb a drag over a row). */
+let itemsSig = "";
+function renderItems() {
+  const map = $("slotmap");
+  if (!map.children.length) {
+    for (let i = 0; i < C.TOTAL_SLOTS; i++) map.appendChild(document.createElement("span"));
+  }
+  [...map.children].forEach((cell, i) => {
+    const f = dev ? slotMap[i] : null;
+    const h = f !== null ? items.get(f) : null;
+    cell.className = f === null ? "" : h && h.video ? "vid" : "img";
+    cell.title = `スロット ${i}: ${f === null ? "空き" : h ? `${h.video ? "動画" : "静止画"}「${h.name}」（スロット ${f}〜）` : `スロット ${f} の項目`}`;
+  });
+
+  const list = $("items");
+  const shown = dev && status ? status.shown : C.NO_SLOT;
+  const sig = JSON.stringify([!!dev, busy, !!prepared, shown, info && [info.lcdW, info.lcdH],
+    [...items.values()].map((h) => [h.slot, h.span, h.crc, h.name, h.format])]);
+  if (sig !== itemsSig) {
+    itemsSig = sig;
+    list.innerHTML = "";
+    if (dev && !items.size) list.textContent = "保存してあるものはありません";
+    for (const h of dev ? items.values() : []) list.appendChild(itemRow(h, h.slot === shown));
+  }
+  /* frame number of the playing video */
+  const live = list.querySelector(".vrow.shown .live");
+  if (live && status) live.textContent = `  ● 再生中（フレーム ${status.frame}）`;
+}
+
+function itemRow(h, isShown) {
+  const row = document.createElement("div");
+  row.className = "vrow" + (isShown ? " shown" : "");
+  const turl = loadThumb(h.crc);
+  let thumb;
+  if (turl) {
+    thumb = document.createElement("img");
+    thumb.src = turl; thumb.alt = "";
+  } else {
+    thumb = document.createElement("div");
+    thumb.textContent = h.video ? "動画" : "静止画";
+  }
+  thumb.className = "vthumb";
+  const last = h.slot + h.span - 1;
+  const fps = h.frameUs ? 1e6 / h.frameUs : 0;
+  const size = info && (h.width !== info.lcdW || h.height !== info.lcdH)
+    ? `  ${h.width}×${h.height}（LCD と大きさが違うので表示されません）` : "";
+  const txt = document.createElement("div");
+  txt.innerHTML = `<b></b><div class="sub"><span class="desc"></span><span class="live"></span></div>`;
+  txt.querySelector("b").textContent = h.name || "(名前なし)";
+  txt.querySelector(".desc").textContent = (h.video
+    ? `スロット ${h.slot}〜${last}  ${C.FORMAT_NAMES[h.format] || "?"}  ${h.frames} フレーム  ` +
+      `${Math.abs(fps - Math.round(fps)) < 0.01 ? Math.round(fps) : fps.toFixed(2)}fps  ${((h.frames * h.frameUs) / 1e6).toFixed(1)} 秒  ` +
+      `${h.loops === C.LOOPS_FOREVER ? "ずっと再生" : `${h.loops} 回`}  ${(h.length / 1048576).toFixed(2)}MB`
+    : `スロット ${h.slot}${h.span > 1 ? `〜${last}` : ""}  ${C.FORMAT_NAMES[h.format] || "?"}  ` +
+      `${(h.length / 1024).toFixed(1)}KB  ${C.hex32(h.crc)}`) + size;
+  if (isShown && !h.video) txt.querySelector(".live").textContent = "  ● 表示中";
+
+  const button = (text, cls, title, onClick, disabled) => {
+    const b = document.createElement("button");
+    b.textContent = text;
+    if (cls) b.className = cls;
+    if (title) b.title = title;
+    b.disabled = disabled;
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  row.append(thumb, txt,
+    button("表示", "", "", () => showSlot(h.slot), busy),
+    button("上書き", "", "「1. 画像を用意」の画像で置き換える", () => writeStill(h.slot), busy || !prepared),
+    button("削除", "danger", "", () => deleteItem(h), busy));
+  setupDrop(row, async (f) => {
+    if (!dev || busy) { log("接続中かつ処理中でないときにドロップしてください", true); return; }
+    if (await loadFile(f)) writeStill(h.slot);
+  });
+  return row;
+}
+
+/* ------------------------------------------------------------------ */
+/* Video: decode in the browser, BC1 per frame, write                  */
+/* ------------------------------------------------------------------ */
+const vFormat = () => Number($("vformat").value);                    // FMT_VIDEO_BC1 / _8X4 / _8X8
+const frameBytes = () => C.imageLength(vFormat(), W, H);             // BC1: 38,400 at 320x240
+const maxFramesAll = () => C.itemFit(C.TOTAL_SLOTS, frameBytes());   // BC1: 109 at 320x240: the whole flash
+const vsrc = $("vsrc");
+let vfile = null;       // { name, url, duration, w, h }
+let vconv = null;       // { data, frames, fps, frameUs, crc, key, thumb, w, h, frameBytes, format }
+let vconverting = false;
+let vcancel = false;
+let vplayTimer = null;
+let vpos = 0;           // frame shown in the preview (converted video)
+
+/* Video element work is serialized (preview seeks vs. conversion) */
+let vchain = Promise.resolve();
+function vExclusive(fn) {
+  const p = vchain.then(fn);
+  vchain = p.catch(() => {});
+  return p;
+}
+
+/* Settings that change the frames (the name and the placement do not) */
+const vSettingsKey = () =>
+  [vfile && vfile.url, $("vfit").value, $("vbg").value, $("vfps").value, $("vstart").value, $("vdur").value,
+   $("vformat").value, W, H].join("|");
+const vFps = () => Number($("vfps").value);
+/* Loop count of the video to write: 0..255, 0 = forever (LOOPS_FOREVER) */
+const vLoops = () => {
+  const n = Math.round(Number($("vloops").value));
+  if (!Number.isFinite(n) || n < 0 || n > 255) throw new Error("再生回数は 0〜255 で指定してください（0 = ずっと再生）");
+  return n;
+};
+const vStart = () => Math.max(0, Number($("vstart").value) || 0);
+
+/* Frames the settings ask for (before the flash capacity) */
+function framesWanted() {
+  if (!vfile) return 0;
+  const durIn = Number($("vdur").value);
+  const left = Math.max(0, vfile.duration - vStart());
+  const dur = durIn > 0 ? Math.min(durIn, left || durIn) : left;
+  return Math.max(1, Math.round(dur * vFps())); // like ffmpeg's fps filter (5.97s at 15fps: 90)
+}
+
+/* Placement for `frames` with the current map and the "置き場所" setting (null: no room) */
+function planFor(frames) {
+  return C.planItem(slotMap, { first: placeFirst("vplace", "vslot"), frames, frameBytes: frameBytes() });
+}
+
+/* Two canvases: the video frame is scaled on a GPU canvas (vscale), and only the LCD-sized result
+ * is copied to a CPU canvas for reading. Drawing a big video frame straight into a
+ * willReadFrequently canvas reads the whole frame back from the GPU (~90ms at 1920x1920). */
+const vscale = document.createElement("canvas");
+vscale.width = W; vscale.height = H;
+const vsctx = vscale.getContext("2d");
+const vwork = document.createElement("canvas");
+vwork.width = W; vwork.height = H;
+const vctx = vwork.getContext("2d", { willReadFrequently: true });
+
+/* Big downscales in one drawImage alias on the GPU (1920 -> 240: ~29dB against ffmpeg's area
+ * filter). Halving step by step, like a mipmap, keeps it close (~36dB). */
+const vsteps = [];
+function stepCanvas(i, w, h) {
+  if (!vsteps[i]) vsteps[i] = document.createElement("canvas");
+  const c = vsteps[i];
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  return c;
+}
+function drawDownscaled(ctx, src, sw, sh, dx, dy, dw, dh) {
+  let cur = src, cw = sw, ch = sh;
+  for (let i = 0; cw > dw * 2 || ch > dh * 2; i++) {
+    const nw = Math.max(Math.ceil(dw), Math.ceil(cw / 2)), nh = Math.max(Math.ceil(dh), Math.ceil(ch / 2));
+    const c = stepCanvas(i, nw, nh), cx = c.getContext("2d");
+    cx.imageSmoothingEnabled = true;
+    cx.imageSmoothingQuality = "high";
+    cx.drawImage(cur, 0, 0, cw, ch, 0, 0, nw, nh);
+    cur = c; cw = nw; ch = nh;
+  }
+  ctx.drawImage(cur, 0, 0, cw, ch, dx, dy, dw, dh);
+}
+
+/* Current video frame -> fitted to the LCD size -> BC1 bytes of video format `format` */
+function grabFrame(format) {
+  const fit = $("vfit").value, sw = vsrc.videoWidth, sh = vsrc.videoHeight;
+  vsctx.fillStyle = $("vbg").value;
+  vsctx.fillRect(0, 0, W, H);
+  let sx = W / sw, sy = H / sh;
+  if (fit === "cover") sx = sy = Math.max(sx, sy);
+  else if (fit === "contain") sx = sy = Math.min(sx, sy);
+  const dw = sw * sx, dh = sh * sy;
+  vsctx.imageSmoothingEnabled = true;
+  vsctx.imageSmoothingQuality = "high";
+  drawDownscaled(vsctx, vsrc, sw, sh, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  vctx.drawImage(vscale, 0, 0);
+  return C.bc1Encode(vctx.getImageData(0, 0, W, H).data, W, H, ...C.blockShape(format));
+}
+
+/* What the panel shows for one BC1 frame of video format `format` */
+function showBc1(bc1, format) {
+  const rgb565 = C.bc1Decode(bc1, W, H, ...C.blockShape(format));
+  $("vpreview").getContext("2d").putImageData(new ImageData(C.rgb565BEToRgba(rgb565, W, H), W, H), 0, 0);
+}
+
+function seekVideo(t) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { cleanup(); reject(new Error("シークがタイムアウトしました")); }, 10000);
+    const done = () => { cleanup(); resolve(); };
+    const fail = () => { cleanup(); reject(new Error("動画をデコードできません")); };
+    function cleanup() {
+      clearTimeout(timer);
+      vsrc.removeEventListener("seeked", done);
+      vsrc.removeEventListener("error", fail);
+    }
+    vsrc.addEventListener("seeked", done);
+    vsrc.addEventListener("error", fail);
+    vsrc.currentTime = t;
+  });
+}
+
+/* Time of output frame i: like ffmpeg's fps filter, frame i shows the source at start + i / fps */
+const frameTime = (i) => Math.min(vStart() + i / vFps() + 0.001, Math.max(0, vfile.duration - 0.001));
+
+/* Before conversion: show the first frame as it will look */
+let previewQueued = false;
+function schedulePreview() {
+  if (previewQueued || !vfile) return;
+  previewQueued = true;
+  setTimeout(() => {
+    previewQueued = false;
+    vExclusive(async () => {
+      if (!vfile || vconverting || vconv) return;
+      try { await seekVideo(frameTime(0)); const f = vFormat(); showBc1(grabFrame(f), f); } catch (e) { log(`プレビューできません: ${e.message}`, true); }
+    });
+  }, 120);
+}
+
+function setVBar(frac) { $("vbar").style.width = `${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%`; }
+
+async function loadVideoFile(file) {
+  if (!file || !file.type.startsWith("video/")) { log("動画ファイルではありません", true); return; }
+  if (vconverting) { log("変換中は別の動画を読み込めません", true); return; }
+  await vExclusive(async () => {
+    stopPlay();
+    vconv = null;
+    setVBar(0);
+    if (vfile) URL.revokeObjectURL(vfile.url);
+    vfile = null;
+    const url = URL.createObjectURL(file);
+    try {
+      await new Promise((resolve, reject) => {
+        vsrc.onloadeddata = resolve;
+        vsrc.onerror = () => reject(new Error("このブラウザでは読めない形式です"));
+        vsrc.src = url;
+      });
+    } catch (e) {
+      URL.revokeObjectURL(url);
+      log(`動画を読み込めません: ${file.name} (${e.message})`, true);
+      return;
+    } finally {
+      vsrc.onloadeddata = vsrc.onerror = null;
+    }
+    const duration = Number.isFinite(vsrc.duration) ? vsrc.duration : 0;
+    vfile = { name: file.name, url, duration, w: vsrc.videoWidth, h: vsrc.videoHeight };
+    $("vname").value = file.name.replace(/\.[^.]+$/, "");
+    $("vstart").value = 0;
+    $("vdur").value = "";
+    log(`動画を読み込み: ${file.name} (${vfile.w}×${vfile.h}, ${duration ? `${duration.toFixed(2)} 秒` : "長さ不明"})`);
+    if (!duration) log("動画の長さが分からないので、「長さ」を入力してください", true);
+  });
+  updateVideoUi();
+  schedulePreview();
+}
+
+function convertVideo() {
+  if (!vfile || vconverting) return;
+  stopPlay();
+  const want = framesWanted();
+  const plan = dev ? planFor(want) : null;
+  const n = Math.min(want, maxFramesAll(), plan ? plan.fit : maxFramesAll());
+  if (n < 1) { log("入る場所がありません（置き場所を変えるか、どれかを削除してください）", true); return; }
+  vconverting = true;
+  vcancel = false;
+  vconv = null;
+  updateVideoUi();
+  return vExclusive(async () => {
+    const fps = vFps(), key = vSettingsKey(), fb = frameBytes(), w = W, h = H, format = vFormat();
+    const data = new Uint8Array(n * fb);
+    let thumb = null;
+    const t0 = performance.now();
+    try {
+      for (let i = 0; i < n; i++) {
+        if (vcancel) throw new Error("中止しました");
+        await seekVideo(frameTime(i));
+        const bc1 = grabFrame(format);
+        data.set(bc1, i * fb);
+        if (i === 0) { showBc1(bc1, format); thumb = $("vpreview").toDataURL("image/jpeg", 0.85); }
+        else if (i % 3 === 0) showBc1(bc1, format);
+        setVBar((i + 1) / n);
+        $("vmeta").textContent = `変換中… ${i + 1} / ${n} フレーム`;
+      }
+      vconv = { data, frames: n, fps, frameUs: Math.round(1e6 / fps), crc: C.crc32(data), key, thumb, w, h, frameBytes: fb,
+               format };
+      const cut = n < want ? `（${want} フレームのうち、入る ${n} フレーム）` : "";
+      log(`変換完了: ${n} フレーム${cut}, ${fps}fps, ${(n / fps).toFixed(2)} 秒, ${(data.length / 1048576).toFixed(2)}MB, ` +
+          `${((performance.now() - t0) / 1000).toFixed(1)}s`);
+    } catch (e) {
+      log(`変換できません: ${e.message}`, e.message !== "中止しました");
+      setVBar(0);
+    } finally {
+      vconverting = false;
+      vpos = 0;
+      if (vconv) showFrame(0);
+      updateVideoUi();
+    }
+  });
+}
+
+/* Converted video preview */
+function showFrame(i) {
+  if (!vconv) return;
+  vpos = clamp(i, 0, vconv.frames - 1);
+  showBc1(vconv.data.subarray(vpos * vconv.frameBytes, (vpos + 1) * vconv.frameBytes), vconv.format);
+  $("vpos").value = vpos;
+  $("vposVal").textContent = `${vpos + 1} / ${vconv.frames}`;
+}
+function stopPlay() {
+  if (vplayTimer) clearInterval(vplayTimer);
+  vplayTimer = null;
+  $("btnVPlay").textContent = "▶ 再生";
+}
+function togglePlay() {
+  if (vplayTimer) { stopPlay(); return; }
+  if (!vconv) return;
+  $("btnVPlay").textContent = "■ 停止";
+  vplayTimer = setInterval(() => showFrame((vpos + 1) % vconv.frames), vconv.frameUs / 1000);
+}
+
+function writeVideo() {
+  if (!vconv || !dev || busy || vconverting) return;
+  const v = vconv;
+  const name = $("vname").value.trim() || "video";
+  stopPlay();
+  return exclusive(async () => {
+    busy = true; updateButtons();
+    try {
+      await refresh(true);
+      if (!info.flashOk) throw new Error("デバイスに外付け Flash がありません");
+      if (info.lcdW !== v.w || info.lcdH !== v.h) {
+        throw new Error(`動画は ${v.w}×${v.h}、LCD は ${info.lcdW}×${info.lcdH} です。変換し直してください`);
+      }
+      checkFormat(v.format);
+      const plan = planFor(v.frames);
+      if (!plan) throw new Error("空いているスロットがありません。どれかを削除するか、置き場所を指定してください");
+      const frames = Math.min(v.frames, plan.fit);
+      if (frames < 1) throw new Error("入る場所がありません");
+      const data = frames === v.frames ? v.data : v.data.subarray(0, frames * v.frameBytes);
+      const span = C.itemSpan(data.length);
+      const keep = C.keptItems(items, plan.first, span);
+      if (keep.length >= info.maxItems) throw new Error(`すでに ${keep.length} 個あります。どれかを削除してください`);
+
+      const loops = vLoops();
+      let msg = `スロット ${plan.first}〜${plan.first + span - 1} に動画「${name}」を書き込みます。\n` +
+        `${frames} フレーム、${v.fps}fps、${(frames / v.fps).toFixed(1)} 秒、` +
+        `${loops === C.LOOPS_FOREVER ? "ずっと再生" : `${loops} 回再生`}、${(data.length / 1048576).toFixed(2)}MB`;
+      if (frames < v.frames) msg += `\n入りきらないので、${v.frames} フレームのうち先頭の ${frames} フレームだけを書きます。`;
+      const gone = C.overlappedItems(slotMap, items, plan.first, span);
+      if (gone.length) msg += `\n\n次のものを上書き（削除）します:\n${describeGone(gone)}`;
+      if (!confirm(`${msg}\n\nよろしいですか？`)) { log("動画の書き込みを取りやめました"); return; }
+
+      const crc = frames === v.frames ? v.crc : C.crc32(data);
+      const begin = C.packWriteBegin({
+        slot: plan.first, format: v.format, width: v.w, height: v.h, length: data.length, crc, name,
+        frames, frameUs: v.frameUs, loops,
+      });
+      log(`スロット ${plan.first}〜${plan.first + span - 1} に動画を書き込み: "${name}" ${frames} フレーム, ` +
+          `${data.length} bytes, CRC ${C.hex32(crc)}`);
+      await sendItem(begin, data);
+      if (v.thumb) saveThumb(crc, v.thumb);
+      setProgress(1, `スロット ${plan.first} に動画を書き込みました`);
+    } catch (e) {
+      await writeFailed(e);
+    } finally {
+      busy = false;
+      try { await refresh(true); } catch (_) {}
+      updateButtons();
+    }
+  });
+}
+
+function updateVideoUi() {
+  const converted = !!vconv && vconv.key === vSettingsKey();
+  $("btnVConvert").disabled = !vfile || vconverting || (!vfile.duration && !(Number($("vdur").value) > 0));
+  $("btnVCancel").hidden = !vconverting;
+  $("btnVWrite").disabled = !dev || busy || vconverting || !converted || (info && !info.flashOk);
+  $("btnVPlay").disabled = !converted || vconverting;
+  $("vpos").disabled = !converted || vconverting;
+  $("vpos").max = vconv ? vconv.frames - 1 : 0;
+  if (!converted) $("vposVal").textContent = "–";
+  $("vslot").hidden = $("vplace").value !== "slot";
+  for (const id of ["vfit", "vbg", "vfps", "vstart", "vdur"]) $(id).disabled = vconverting;
+  if (vconverting) return; // the conversion loop writes the progress into vmeta
+
+  if (!vfile) { $("vmeta").textContent = "動画が選ばれていません"; return; }
+  const fps = vFps();
+  const lines = [`${vfile.name}  ${vfile.w}×${vfile.h}  ${vfile.duration ? `${vfile.duration.toFixed(2)} 秒` : "長さ不明"}`];
+  const n = converted ? vconv.frames : Math.min(framesWanted(), maxFramesAll());
+  lines.push(`${W}×${H}、${fps}fps で ${n} フレーム（${(n / fps).toFixed(2)} 秒、${((n * frameBytes()) / 1048576).toFixed(2)}MB）` +
+    (!converted && framesWanted() > maxFramesAll() ? `  ※ 4MB 全部でも ${maxFramesAll()} フレームまで` : ""));
+  if (dev && info) {
+    const plan = planFor(n);
+    if (!plan) {
+      lines.push("置き場所: 空いているスロットがありません");
+    } else if (plan.fit < 1) {
+      lines.push(`置き場所: スロット ${plan.first} からでは 1 フレームも入りません`);
+    } else {
+      const k = Math.min(n, plan.fit);
+      const span = C.itemSpan(k * frameBytes());
+      lines.push(`置き場所: スロット ${plan.first}〜${plan.first + span - 1}` +
+        (plan.fit < n ? `（入るのは ${plan.fit} フレーム = ${(plan.fit / fps).toFixed(2)} 秒まで。残りは切り捨て）` : ""));
+      const gone = C.overlappedItems(slotMap, items, plan.first, span);
+      if (gone.length) lines.push(`上書きで消えるもの: ${gone.map((g) => `${g.header.video ? "動画" : "静止画"} ${g.first}`).join(", ")}`);
+    }
+  } else {
+    lines.push("置き場所: 接続すると表示します");
+  }
+  lines.push(converted ? `変換済み（プレビューは LCD での見え方）  CRC ${C.hex32(vconv.crc)}`
+    : "まだ変換していません（プレビューは先頭フレーム）");
+  $("vmeta").textContent = lines.join("\n");
+}
+
+$("vfile").addEventListener("change", (e) => { loadVideoFile(e.target.files[0]); e.target.value = ""; });
+setupDrop($("vdrop"), loadVideoFile);
+setupDrop($("vpreview"), loadVideoFile);
+for (const id of ["vfit", "vbg", "vfps", "vstart", "vdur", "vformat"]) {
+  $(id).addEventListener("input", () => {
+    if (vconv && vconv.key !== vSettingsKey()) { stopPlay(); vconv = null; setVBar(0); } // frames changed
+    updateVideoUi();
+    schedulePreview();
+  });
+}
+for (const id of ["vplace", "vslot"]) $(id).addEventListener("input", updateVideoUi);
+$("btnVConvert").addEventListener("click", convertVideo);
+$("btnVCancel").addEventListener("click", () => { vcancel = true; });
+$("btnVWrite").addEventListener("click", writeVideo);
+$("btnVPlay").addEventListener("click", togglePlay);
+$("vpos").addEventListener("input", (e) => { stopPlay(); showFrame(Number(e.target.value)); });
+
+/* ------------------------------------------------------------------ */
+/* LCD size                                                            */
+/* ------------------------------------------------------------------ */
+/* Canvases, labels and prepared data follow the LCD size (from the device, or remembered).
+ * The canvases, labels and aspect ratio are always (re)applied; the prepared image and the
+ * converted video only change when the size does. */
+function setLcdSize(w, h, quiet = false) {
+  const changed = w !== W || h !== H;
+  W = w; H = h;
+  for (const c of [$("preview"), $("vpreview"), vscale, vwork]) {
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+  }
+  document.documentElement.style.setProperty("--lcd-ar", `${W} / ${H}`);
+  try { localStorage.setItem(LCD_KEY, `${W}x${H}`); } catch (_) {}
+  syncFormatLabels();
+  if (changed) {
+    if (isPattern) srcImage = makePatternCanvas();
+    if (srcImage) renderPrepared();
+    else prepared = null;
+    if (vconv) {
+      stopPlay(); vconv = null; setVBar(0);
+      log("LCD の大きさが変わったので、動画は変換し直してください");
+    }
+    schedulePreview();
+    if (!quiet) log(`LCD の大きさ ${W}×${H} に合わせました`);
+  }
+  updateAll();
+}
+
+/* ------------------------------------------------------------------ */
+/* Start-up                                                            */
+/* ------------------------------------------------------------------ */
+setLcdSize(W, H, true); // size the canvases, labels and aspect ratio
+
+if (!("usb" in navigator)) {
+  const w = $("noUsb");
+  w.hidden = false;
+  w.textContent = window.isSecureContext
+    ? "このブラウザは WebUSB に対応していません。Chrome か Edge で開いてください。"
+    : "WebUSB は安全なコンテキストでしか使えません。http://localhost か https で開いてください（例: python -m http.server -d web 8000）。";
+  $("btnConnect").disabled = true;
+} else {
+  navigator.usb.addEventListener("disconnect", (e) => {
+    if (e.device === dev) { dev = null; info = null; status = null; log("デバイスが外れました", true); updateAll(); }
+  });
+  navigator.usb.addEventListener("connect", (e) => {
+    const d = e.device;
+    if (!dev && d.vendorId === C.VID && d.productId === C.PID) {
+      exclusive(() => openDevice(d)).catch((err) => log(`再接続できません: ${err.message}`, true)).finally(updateAll);
+    }
+  });
+  // Reconnect automatically to a device this page was already allowed to use
+  navigator.usb.getDevices().then((list) => {
+    const d = list.find((x) => x.vendorId === C.VID && x.productId === C.PID);
+    if (d && !dev) exclusive(() => openDevice(d)).catch((e) => log(`自動接続できません: ${e.message}`, true)).finally(updateAll);
+  });
+  // Light polling: shown slot (slideshow), state, uptime
+  setInterval(() => {
+    if (dev && !busy) exclusive(() => refresh(false)).catch((e) => log(`更新エラー: ${e.message}`, true));
+  }, 2000);
+}
+log("準備完了。画像を用意して、デバイスに接続してください。");
+</script>
+</body>
+</html>

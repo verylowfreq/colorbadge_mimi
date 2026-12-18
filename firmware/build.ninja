@@ -1,0 +1,342 @@
+# build.ninja - CH32V203K8T6 + SPI LCD (ST7789 / ILI9341) + AT25SF321B USB slideshow
+#   ninja            build everything (application and the CAT Bootloader, build/boot/)
+#   ninja -t clean   remove build outputs
+
+ninja_required_version = 1.10
+
+builddir = build
+sdk      = sdk/ch32v20x/EVT/EXAM/SRC
+
+# Bitmap source. Empty = generated test pattern.
+# To use your own picture:  image_opt = -i path/to/picture.png
+# (Changing this line triggers a rebuild. If you only overwrite the picture
+#  file itself, run "ninja -t clean build/image.bin" first.)
+image_opt =
+# Size of the built-in image = the LCD size of the build (LCD_W x LCD_H in src/config.h):
+#   ILI9341 / ST7789 320x240: --width 320 --height 240,  ST7789 240x240: --width 240 --height 240
+# Flash build/image.bin again after changing it.
+image_size = --width 240 --height 240
+# image_size = --width 320 --height 240
+
+# Font of the settings menu (src/menu.c), made by tools/gen_font.py from these. It takes the
+# characters of the strings in src/menu.c plus ASCII. BIZ UDGothic comes with Windows 10/11
+# and is under the SIL Open Font License (also on Google Fonts); any TTF/OTF/TTC with the
+# characters will do.
+menu_font      = C:/Windows/Fonts/BIZ-UDGothicB.ttc
+menu_font_size = 20
+
+# Extra -D options, overriding the #ifndef defaults in src/config.h. e.g.
+#   defines = -DLCD_USE_DMA=0                              (polling)
+#   defines = -DLCD_USE_DMA=1 -DLCD_DMA_DIRECT_FLASH=0     (DMA via SRAM bounce)
+defines = -DLCD_CONTROLLER=LCD_ST7789
+# defines = -DLCD_CONTROLLER=LCD_ILI9341
+
+cc      = riscv-none-elf-gcc
+objcopy = riscv-none-elf-objcopy
+size    = riscv-none-elf-size
+python  = python
+
+arch    = -march=rv32imac_zicsr_zifencei -mabi=ilp32 -msmall-data-limit=8 -msave-restore
+cflags  = $arch -Os -g -std=gnu11 -ffunction-sections -fdata-sections -fno-common $
+          -fsigned-char -Wall $defines
+# Include paths. The USB stack (src/usb, from the usb_stack tutorial) uses its own register
+# header and must not see the WCH SDK headers, so its objects override incs.
+incs     = -I src -I src/codec -I $sdk/Core -I $sdk/Debug -I $sdk/Peripheral/inc
+usb_incs = -I src/usb
+asflags = $arch -g -x assembler-with-cpp -I src -Wa,-I,$builddir
+ldflags = $arch -T ld/ch32v203k8_nzw.ld -nostartfiles -Wl,--gc-sections $
+          -Wl,--print-memory-usage --specs=nano.specs --specs=nosys.specs
+map     = $builddir/firmware.map
+
+# $extra: per-object additions (later -O wins over the -Os in cflags)
+rule cc
+  command = $cc $cflags $extra $incs -MMD -MF $out.d -c $in -o $out
+  depfile = $out.d
+  deps = gcc
+  description = CC $in
+
+rule as
+  command = $cc $asflags -MMD -MF $out.d -c $in -o $out
+  depfile = $out.d
+  deps = gcc
+  description = AS $in
+
+rule link
+  command = $cc $ldflags -Wl,-Map=$map -o $out $in
+  description = LINK $out
+
+rule gen_image
+  command = $python tools/gen_image.py -o $out $image_size $image_opt --preview $builddir/image_preview.png
+  description = GEN $out
+
+rule gen_font
+  command = $python tools/gen_font.py -o $out --src src/menu.c --font $menu_font $
+            --size $menu_font_size --preview $builddir/gen/menu_font.png
+  description = GEN $out
+
+rule hex
+  command = $objcopy -O ihex $in $out
+  description = HEX $out
+
+# Code only (zero-wait area), write at 0x08001000 (after the 4KB CAT Bootloader)
+rule bin_code
+  command = $objcopy -O binary -R .nzw_image $in $out
+  description = BIN $out
+
+# Non-zero-wait area only, write at 0x08010000
+rule bin_nzw
+  command = $objcopy -O binary -j .nzw_image $in $out
+  description = BIN $out
+
+rule gen_bench
+  command = $python tools/gen_bench.py -o $out --sheet $builddir/bench/sheet.png
+  description = GEN $out
+
+# --- image ---------------------------------------------------------------
+build $builddir/image.bin: gen_image | tools/gen_image.py
+
+# --- settings menu font ----------------------------------------------------
+build $builddir/gen/menu_font.c: gen_font | tools/gen_font.py src/menu.c
+
+# --- objects -------------------------------------------------------------
+build $builddir/obj/main.o:              cc src/main.c
+build $builddir/obj/st7789.o:            cc src/st7789.c
+build $builddir/obj/system_ch32v20x.o:   cc src/system_ch32v20x.c
+build $builddir/obj/ch32v20x_it.o:       cc src/ch32v20x_it.c
+build $builddir/obj/syscalls.o:          cc src/syscalls.c
+build $builddir/obj/timebase.o:          cc src/timebase.c
+build $builddir/obj/clockguard.o:        cc src/clockguard.c
+build $builddir/obj/spibus.o:            cc src/spibus.c
+build $builddir/obj/extflash.o:          cc src/extflash.c
+build $builddir/obj/buttons.o:           cc src/buttons.c
+build $builddir/obj/backlight.o:         cc src/backlight.c
+build $builddir/obj/power.o:             cc src/power.c
+build $builddir/obj/crc32.o:             cc src/crc32.c
+build $builddir/obj/slots.o:             cc src/slots.c
+build $builddir/obj/app.o:               cc src/app.c
+build $builddir/obj/bc1.o:               cc src/codec/bc1.c
+build $builddir/obj/bootreq.o:           cc src/bootreq.c
+build $builddir/obj/font.o:              cc src/font.c
+build $builddir/obj/menu.o:              cc src/menu.c
+build $builddir/obj/menu_font.o:         cc $builddir/gen/menu_font.c
+build $builddir/obj/battery.o:           cc src/battery.c
+
+# USB stack (SDK-independent)
+build $builddir/obj/usb/usbd.o:          cc src/usb/usbd.c
+  incs = $usb_incs
+build $builddir/obj/usb/desc.o:          cc src/usb/desc.c
+  incs = $usb_incs
+build $builddir/obj/usb/dbglog.o:        cc src/usb/dbglog.c
+  incs = $usb_incs
+build $builddir/obj/usb/usbapp.o:        cc src/usb/usbapp.c
+  incs = $usb_incs
+build $builddir/obj/image_data.o:        as src/image_data.S | $builddir/image.bin
+
+build $builddir/obj/startup_ch32v20x_D6.o: as $sdk/Startup/startup_ch32v20x_D6.S
+build $builddir/obj/core_riscv.o:        cc $sdk/Core/core_riscv.c
+build $builddir/obj/debug.o:             cc $sdk/Debug/debug.c
+  # Hardware V2: PA9 (UART1 TX) is LCD DC. DEBUG=0 makes printf a no-op sink.
+  extra = -DDEBUG=0 -Wno-unused-variable -Wno-unused-but-set-variable
+build $builddir/obj/ch32v20x_gpio.o:     cc $sdk/Peripheral/src/ch32v20x_gpio.c
+build $builddir/obj/ch32v20x_rcc.o:      cc $sdk/Peripheral/src/ch32v20x_rcc.c
+build $builddir/obj/ch32v20x_spi.o:      cc $sdk/Peripheral/src/ch32v20x_spi.c
+build $builddir/obj/ch32v20x_usart.o:    cc $sdk/Peripheral/src/ch32v20x_usart.c
+build $builddir/obj/ch32v20x_misc.o:     cc $sdk/Peripheral/src/ch32v20x_misc.c
+build $builddir/obj/ch32v20x_adc.o:      cc $sdk/Peripheral/src/ch32v20x_adc.c
+
+# --- link / outputs ------------------------------------------------------
+# version.c holds the build date (__DATE__): it is compiled again whenever any other object
+# changes (the same list as the link below, minus version.o), so the date stays current.
+build $builddir/obj/version.o: cc src/version.c | $
+    $builddir/obj/startup_ch32v20x_D6.o $
+    $builddir/obj/main.o $
+    $builddir/obj/st7789.o $
+    $builddir/obj/system_ch32v20x.o $
+    $builddir/obj/ch32v20x_it.o $
+    $builddir/obj/syscalls.o $
+    $builddir/obj/timebase.o $
+    $builddir/obj/clockguard.o $
+    $builddir/obj/spibus.o $
+    $builddir/obj/extflash.o $
+    $builddir/obj/buttons.o $
+    $builddir/obj/backlight.o $
+    $builddir/obj/power.o $
+    $builddir/obj/crc32.o $
+    $builddir/obj/slots.o $
+    $builddir/obj/app.o $
+    $builddir/obj/bc1.o $
+    $builddir/obj/bootreq.o $
+    $builddir/obj/font.o $
+    $builddir/obj/menu.o $
+    $builddir/obj/menu_font.o $
+    $builddir/obj/battery.o $
+    $builddir/obj/usb/usbd.o $
+    $builddir/obj/usb/desc.o $
+    $builddir/obj/usb/dbglog.o $
+    $builddir/obj/usb/usbapp.o $
+    $builddir/obj/image_data.o $
+    $builddir/obj/core_riscv.o $
+    $builddir/obj/debug.o $
+    $builddir/obj/ch32v20x_gpio.o $
+    $builddir/obj/ch32v20x_rcc.o $
+    $builddir/obj/ch32v20x_spi.o $
+    $builddir/obj/ch32v20x_usart.o $
+    $builddir/obj/ch32v20x_misc.o $
+    $builddir/obj/ch32v20x_adc.o
+
+build $builddir/firmware.elf: link $
+    $builddir/obj/startup_ch32v20x_D6.o $
+    $builddir/obj/main.o $
+    $builddir/obj/st7789.o $
+    $builddir/obj/system_ch32v20x.o $
+    $builddir/obj/ch32v20x_it.o $
+    $builddir/obj/syscalls.o $
+    $builddir/obj/timebase.o $
+    $builddir/obj/clockguard.o $
+    $builddir/obj/spibus.o $
+    $builddir/obj/extflash.o $
+    $builddir/obj/buttons.o $
+    $builddir/obj/backlight.o $
+    $builddir/obj/power.o $
+    $builddir/obj/crc32.o $
+    $builddir/obj/slots.o $
+    $builddir/obj/app.o $
+    $builddir/obj/bc1.o $
+    $builddir/obj/bootreq.o $
+    $builddir/obj/font.o $
+    $builddir/obj/menu.o $
+    $builddir/obj/menu_font.o $
+    $builddir/obj/battery.o $
+    $builddir/obj/usb/usbd.o $
+    $builddir/obj/usb/desc.o $
+    $builddir/obj/usb/dbglog.o $
+    $builddir/obj/usb/usbapp.o $
+    $builddir/obj/image_data.o $
+    $builddir/obj/core_riscv.o $
+    $builddir/obj/debug.o $
+    $builddir/obj/ch32v20x_gpio.o $
+    $builddir/obj/ch32v20x_rcc.o $
+    $builddir/obj/ch32v20x_spi.o $
+    $builddir/obj/ch32v20x_usart.o $
+    $builddir/obj/ch32v20x_misc.o $
+    $builddir/obj/ch32v20x_adc.o $
+    $builddir/obj/version.o $
+    | ld/ch32v203k8_nzw.ld
+
+build $builddir/firmware.hex: hex $builddir/firmware.elf
+build $builddir/firmware.bin: bin_code $builddir/firmware.elf
+
+default $builddir/firmware.elf $builddir/firmware.hex $builddir/firmware.bin
+
+# --- CAT Bootloader 2 (boot/): 4KB at 0x08000000 ---------------------------
+# Own startup and linker script, no SDK, no libc, polled USB. boot/catboot.ld limits the code
+# to 4KB, so the link fails when it does not fit. Flash once with wlink:
+#   wlink flash -a 0x08000000 build/boot/catboot.bin
+# Reuses the SDK-independent headers of src/usb (usbd_hw.h, ch32v203_regs.h, usb_std.h).
+bootdir     = $builddir/boot
+# Overrides of boot/main.c's #ifndef defaults, e.g. -DBOOT_DOUBLE_RESET=0 -DBOOT_LED=0
+boot_defines =
+# -msave-restore and -fno-jump-tables make it smaller (about 3.9KB; -Oz and -flto do not help).
+boot_cflags = -march=rv32imac_zicsr_zifencei -mabi=ilp32 -msmall-data-limit=8 $
+              -msave-restore -Os -g -std=gnu11 -ffreestanding -fno-jump-tables $
+              -ffunction-sections -fdata-sections -fno-common -Wall -I boot -I src/usb $
+              $boot_defines
+boot_ldflags = -march=rv32imac_zicsr_zifencei -mabi=ilp32 -msave-restore -T boot/catboot.ld $
+               -nostartfiles -nostdlib -Wl,--gc-sections -Wl,--print-memory-usage
+
+rule boot_cc
+  command = $cc $boot_cflags -MMD -MF $out.d -c $in -o $out
+  depfile = $out.d
+  deps = gcc
+  description = CC $in
+
+rule boot_link
+  command = $cc $boot_ldflags -Wl,-Map=$bootdir/catboot.map -o $out $in -lgcc
+  description = LINK $out
+
+rule bin_all
+  command = $objcopy -O binary $in $out
+  description = BIN $out
+
+build $bootdir/startup.o: boot_cc boot/startup.S
+build $bootdir/main.o:    boot_cc boot/main.c
+build $bootdir/usb.o:     boot_cc boot/usb.c
+build $bootdir/catboot.elf: boot_link $bootdir/startup.o $bootdir/main.o $bootdir/usb.o $
+    | boot/catboot.ld
+build $bootdir/catboot.bin: bin_all $bootdir/catboot.elf
+build $bootdir/catboot.hex: hex $bootdir/catboot.elf
+
+default $bootdir/catboot.elf $bootdir/catboot.bin $bootdir/catboot.hex
+
+# --- codec benchmark: ninja bench ------------------------------------------
+# JPEG (TJpgDec, lib/tjpgd) and BC1 (src/codec) decode times on the board; see
+# src/bench/bench_main.c. Not built by default. Flash with wlink:
+#   build/bench/bench.bin      -> 0x08001000 (after the CAT Bootloader)
+#   build/bench/bench_nzw.bin  -> 0x08010000  (replaces the built-in image; re-flash
+#                                             build/image.bin afterwards)
+bdir       = $builddir/bench
+bench_incs = $incs -I src/bench -I lib/tjpgd
+
+build $bdir/bench_data.bin | $bdir/bench_data_info.txt $bdir/sheet.png: gen_bench $
+    | tools/gen_bench.py tools/gen_image.py
+
+build $bdir/obj/bench_main.o: cc src/bench/bench_main.c
+  incs = $bench_incs
+build $bdir/obj/bc1.o:        cc src/codec/bc1.c
+  incs = $bench_incs
+build $bdir/obj/bc1_o2.o:     cc src/codec/bc1.c
+  incs = $bench_incs
+  extra = -O2 -DBC1_DECODE_ROW=bc1_decode_row_o2
+build $bdir/obj/jpeg_l0s.o:   cc src/bench/bench_jpeg.c
+  incs = $bench_incs
+  extra = -DJD_FASTDECODE=0 -DBENCH_JPEG_FN=bench_jpeg_l0s
+build $bdir/obj/jpeg_l1s.o:   cc src/bench/bench_jpeg.c
+  incs = $bench_incs
+  extra = -DJD_FASTDECODE=1 -DBENCH_JPEG_FN=bench_jpeg_l1s
+build $bdir/obj/jpeg_l2s.o:   cc src/bench/bench_jpeg.c
+  incs = $bench_incs
+  extra = -DJD_FASTDECODE=2 -DBENCH_JPEG_FN=bench_jpeg_l2s
+build $bdir/obj/jpeg_l1o2.o:  cc src/bench/bench_jpeg.c
+  incs = $bench_incs
+  extra = -O2 -DJD_FASTDECODE=1 -DBENCH_JPEG_FN=bench_jpeg_l1o2
+build $bdir/obj/jpeg_l2o2.o:  cc src/bench/bench_jpeg.c
+  incs = $bench_incs
+  extra = -O2 -DJD_FASTDECODE=2 -DBENCH_JPEG_FN=bench_jpeg_l2o2
+build $bdir/obj/bench_data.o: as src/bench/bench_data.S | $bdir/bench_data.bin
+  asflags = $asflags -Wa,-I,$bdir
+
+build $bdir/bench.elf: link $
+    $builddir/obj/startup_ch32v20x_D6.o $
+    $bdir/obj/bench_main.o $
+    $builddir/obj/backlight.o $
+    $bdir/obj/bc1.o $
+    $bdir/obj/bc1_o2.o $
+    $bdir/obj/jpeg_l0s.o $
+    $bdir/obj/jpeg_l1s.o $
+    $bdir/obj/jpeg_l2s.o $
+    $bdir/obj/jpeg_l1o2.o $
+    $bdir/obj/jpeg_l2o2.o $
+    $bdir/obj/bench_data.o $
+    $builddir/obj/st7789.o $
+    $builddir/obj/system_ch32v20x.o $
+    $builddir/obj/ch32v20x_it.o $
+    $builddir/obj/syscalls.o $
+    $builddir/obj/timebase.o $
+    $builddir/obj/clockguard.o $
+    $builddir/obj/spibus.o $
+    $builddir/obj/extflash.o $
+    $builddir/obj/crc32.o $
+    $builddir/obj/core_riscv.o $
+    $builddir/obj/debug.o $
+    $builddir/obj/ch32v20x_gpio.o $
+    $builddir/obj/ch32v20x_rcc.o $
+    $builddir/obj/ch32v20x_spi.o $
+    $builddir/obj/ch32v20x_usart.o $
+    $builddir/obj/ch32v20x_misc.o $
+    | ld/ch32v203k8_nzw.ld
+  map = $bdir/bench.map
+
+build $bdir/bench.bin:     bin_code $bdir/bench.elf
+build $bdir/bench_nzw.bin: bin_nzw  $bdir/bench.elf
+
+build bench: phony $bdir/bench.elf $bdir/bench.bin $bdir/bench_nzw.bin

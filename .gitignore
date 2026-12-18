@@ -1,0 +1,19 @@
+# Firmware build outputs etc. are listed in firmware/.gitignore.
+
+# --- KiCad --------------------------------------------------------------------
+*-backups/
+*.kicad_prl
+fp-info-cache
+~*.lck
+*.lck
+_autosave-*
+\#auto_saved_files#
+
+# --- Editors / OS -------------------------------------------------------------
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Claude Code local settings ----------------------------------------------
+.claude/settings.local.json

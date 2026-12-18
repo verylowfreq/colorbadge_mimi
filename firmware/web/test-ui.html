@@ -1,0 +1,158 @@
+<!doctype html>
+<!-- test-ui.html - headless/interactive check of the UI of index.html (zoom & pan, LCD size,
+     device card with a fake device state; no USB needed).
+     Serve web/ (python -m http.server 8765 --bind 127.0.0.1 -d web) and open /test-ui.html,
+     or: chrome --headless=new --virtual-time-budget=8000 --dump-dom http://127.0.0.1:8765/test-ui.html -->
+<html><head><meta charset="utf-8"><title>UI test</title></head><body><pre id="out">running</pre>
+<iframe id="f" src="index.html" style="width:1280px;height:900px"></iframe>
+<script>
+const out = [];
+const ok = (cond, msg) => out.push((cond ? "PASS " : "FAIL ") + msg);
+const sleep0 = (ms) => new Promise(r => setTimeout(r, ms));
+let W_; const sleep = async (ms) => { await sleep0(ms); if (W_) W_.eval("renderPrepared()"); };
+document.getElementById("f").addEventListener("load", async () => {
+  const w = document.getElementById("f").contentWindow, d = w.document;
+  W_ = w; const errs = []; w.addEventListener("error", e => errs.push(e.message));
+  const st = () => w.eval("({zoom, panX, panY, rotation})");
+  const [LW, LH] = w.eval("[W, H]");
+  const pv = d.getElementById("preview");
+  ok(pv.width === LW && pv.height === LH, `preview canvas ${pv.width}x${pv.height} = LCD ${LW}x${LH}`);
+  ok(d.querySelector('#format option[value="1"]').textContent.includes("スロット"), "format labels show size and slots at start-up");
+  ok(w.getComputedStyle(d.documentElement).getPropertyValue("--lcd-ar").trim() === `${LW} / ${LH}`, "--lcd-ar set at start-up");
+  ok(Math.abs(pv.getBoundingClientRect().width / pv.getBoundingClientRect().height - LW / LH) < 0.02,
+     "preview keeps the LCD aspect ratio on screen");
+  const px = (x, y) => Array.from(pv.getContext("2d").getImageData(x, y, 1, 1).data.slice(0, 3));
+  const isRed = (c) => c[0] > 200 && c[1] < 40 && c[2] < 40;
+  const r = pv.getBoundingClientRect();
+  const sc = r.width / LW; // CSS px per LCD px
+  const P = (type, x, y, id = 1, extra = {}) => pv.dispatchEvent(new w.PointerEvent(type,
+    { bubbles: true, cancelable: true, pointerId: id, isPrimary: id === 1, clientX: r.left + x * sc, clientY: r.top + y * sc, ...extra }));
+
+  d.getElementById("dither").checked = false;
+  d.getElementById("btnPattern").click(); await sleep(80);
+  ok(isRed(px(10, 10)), "pattern: red marker at (10,10) " + px(10, 10));
+
+  // drag by +30,+0
+  P("pointerdown", 100, 100); P("pointermove", 115, 100); P("pointermove", 130, 100); P("pointerup", 130, 100);
+  await sleep(80);
+  let s = st(); ok(Math.abs(s.panX - 30) < 1e-6 && s.panY === 0, `drag pan = (${s.panX},${s.panY})`);
+  ok(!isRed(px(10, 10)) && isRed(px(40, 10)), "drag moved marker to (40,10)");
+
+  // wheel zoom at (40,16): point under cursor stays fixed
+  const before = st();
+  // MouseEvent client coordinates are integers: use the position the page will actually see
+  const cx = Math.round(r.left + 40 * sc), cy = Math.round(r.top + 16 * sc);
+  const p = { x: (cx - r.left) / sc, y: (cy - r.top) / sc };
+  const img = (s) => ({ x: (p.x - LW / 2 - s.panX) / s.zoom, y: (p.y - LH / 2 - s.panY) / s.zoom });
+  pv.dispatchEvent(new w.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -300, clientX: cx, clientY: cy }));
+  await sleep(80);
+  s = st(); const a = img(before), b = img(s);
+  ok(s.zoom > 1.5 && s.zoom < 1.6, `wheel zoom = ${s.zoom.toFixed(3)}`);
+  ok(Math.abs(a.x - b.x) < 1e-9 && Math.abs(a.y - b.y) < 1e-9, "wheel keeps the image point under the cursor");
+  ok(isRed(px(40, 16)), "marker still under cursor after zoom");
+  ok(d.getElementById("zoomVal").textContent === s.zoom.toFixed(2) + "×", "zoom label " + d.getElementById("zoomVal").textContent);
+
+  // pinch: two pointers spread from 40px to 80px apart around (120,120)
+  const z0 = st().zoom;
+  P("pointerdown", 100, 120, 2); P("pointerdown", 140, 120, 3);
+  P("pointermove", 80, 120, 2); P("pointermove", 160, 120, 3);
+  P("pointerup", 80, 120, 2); P("pointerup", 160, 120, 3);
+  await sleep(80);
+  s = st(); ok(Math.abs(s.zoom / z0 - 2) < 0.05 || s.zoom === 8, `pinch zoom x${(s.zoom / z0).toFixed(2)}`);
+
+  // keyboard
+  const k0 = st();
+  pv.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  pv.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true }));
+  await sleep(40); s = st();
+  ok(Math.abs(s.panX - k0.panX - 1) < 1e-9 && Math.abs(s.panY - k0.panY - 10) < 1e-9, "arrow keys move 1 / Shift 10");
+  pv.dispatchEvent(new w.KeyboardEvent("keydown", { key: "0", bubbles: true }));
+  await sleep(40); s = st();
+  ok(s.zoom === 1 && s.panX === 0 && s.panY === 0, "key 0 resets");
+
+  // slider -> 4x at center, clamp
+  const zs = d.getElementById("zoom"); zs.value = 200; zs.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(40); s = st(); ok(Math.abs(s.zoom - 4) < 1e-9, "slider 200 -> 4x");
+  w.eval("zoomAt({x:120,y:120}, 100)"); ok(st().zoom === 8, "zoom clamped to 8");
+  w.eval("zoomAt({x:120,y:120}, 0.01)"); ok(st().zoom === 0.25, "zoom clamped to 0.25");
+
+  // dblclick reset + CRC back to the unzoomed value
+  pv.dispatchEvent(new w.MouseEvent("dblclick", { bubbles: true })); await sleep(80);
+  s = st(); ok(s.zoom === 1 && s.panX === 0, "dblclick resets");
+  const crcReset = w.eval("prepared.crc");
+  d.getElementById("btnPattern").click(); await sleep(80);
+  ok(w.eval("prepared.crc") === crcReset, "reset view renders identical data to a fresh pattern");
+
+  // rotation (fit "contain" keeps the whole turned pattern visible): red marker goes top-right
+  const fit = d.getElementById("fit"); fit.value = "contain"; fit.dispatchEvent(new w.Event("input", { bubbles: true }));
+  d.getElementById("btnRotR").click(); await sleep(80);
+  const k = Math.min(LW / LH, LH / LW), right = (LW + LH * k) / 2;
+  const mx = Math.round(right - 16 * k), my = Math.round(16 * k);
+  ok(st().rotation === 1 && !isRed(px(10, 10)) && isRed(px(mx, my)), `rotate 90: red marker now top-right (${mx},${my})`);
+  d.getElementById("btnRotL").click(); fit.value = "cover"; fit.dispatchEvent(new w.Event("input", { bubbles: true }));
+  await sleep(80);
+
+  // LCD size follows the device: 240x240 and back
+  w.eval("setLcdSize(240, 240, true)"); await sleep(80);
+  ok(pv.width === 240 && pv.height === 240 && w.eval("prepared.data.length") === 28800,
+     "setLcdSize(240,240): canvas and BC1 data 28,800 bytes");
+  ok(d.querySelector('#format option[value="1"]').textContent.includes("1 スロット"), "format label: BC1 1 slot at 240x240");
+  w.eval("setLcdSize(320, 240, true)"); await sleep(80);
+  ok(pv.width === 320 && w.eval("prepared.data.length") === 38400 &&
+     d.querySelector('#format option[value="1"]').textContent.includes("2 スロット"), "setLcdSize(320,240): 38,400 bytes, 2 slots");
+  w.eval(`setLcdSize(${LW}, ${LH}, true)`); await sleep(80);
+
+  // BC1 with 8x4 / 8x8 blocks: smaller data, the preview is the decoded picture
+  const fmt = d.getElementById("format");
+  for (const [v, bytes] of [["4", LW * LH * 3 / 8], ["6", LW * LH * 5 / 16]]) {
+    fmt.value = v; fmt.dispatchEvent(new w.Event("input")); await sleep(80);
+    ok(w.eval("prepared.format") === +v && w.eval("prepared.data.length") === bytes && d.getElementById("dither").disabled,
+       `format ${v}: ${bytes} bytes, dithering off`);
+    ok(fmt.querySelector(`option[value="${v}"]`).textContent.includes("1 スロット"), `format ${v} label: 1 slot`);
+  }
+  ok(d.querySelector('#vformat option[value="7"]').textContent.includes("フレーム"), "video format labels show frames");
+  w.eval("info = { formats: 0x0f }");
+  let refused = ""; try { w.eval("checkFormat(C.FMT_BC1_8X8)"); } catch (e) { refused = e.message; }
+  ok(/対応していません/.test(refused), "older firmware (formats 0x0f): 8x8 refused");
+  w.eval("info = null");
+  fmt.value = "1"; fmt.dispatchEvent(new w.Event("input")); await sleep(80);
+
+  // device card with a fake device (no USB): a still at 0..1 and a video at 2..11 playing
+  w.eval(`dev = { fake: true };
+    info = { flashOk: true, lcdW: W, lcdH: H, maxItems: 20, totalSlots: 128, slotSize: 32768, jedec: 0x1f8701,
+             intervalMs: 5000, uptimeMs: 1000, mapGen: 1 };
+    status = { state: 0, error: 0, shown: 2, frame: 7, drawUs: 0, drawMaxUs: 0 };
+    slotMap = new Array(128).fill(null);
+    for (let i = 0; i < 2; i++) slotMap[i] = 0;
+    for (let i = 2; i < 12; i++) slotMap[i] = 2;
+    items = new Map([[0, { slot: 0, span: 2, format: 1, video: false, width: W, height: H, length: W * H / 2, crc: 1,
+                           name: "still", frames: 0, frameUs: 0 }],
+                     [2, { slot: 2, span: 10, format: 2, video: true, width: W, height: H, length: 8 * W * H / 2, crc: 2,
+                           name: "clip", frames: 8, frameUs: 66667 }]]);
+    updateAll();`);
+  const rows = d.querySelectorAll("#items .vrow");
+  ok(rows.length === 2, `items list: ${rows.length} rows`);
+  ok(rows[1].classList.contains("shown") && rows[1].textContent.includes("再生中（フレーム 7）"), "playing video marked with its frame");
+  const cells = d.querySelectorAll("#slotmap span");
+  ok(cells[0].className === "img" && cells[2].className === "vid" && cells[12].className === "", "slot map: still / video / free");
+  const span = Math.ceil((256 + w.eval("prepared.data.length")) / 32768);
+  ok(d.getElementById("placeMeta").textContent.startsWith(`置き場所: スロット 12〜${11 + span}`),
+     "auto placement: first free run " + d.getElementById("placeMeta").textContent);
+  ok(!d.getElementById("btnWrite").disabled, "write button enabled with a prepared image");
+  const place = d.getElementById("place"), slotIn = d.getElementById("slot");
+  place.value = "slot"; slotIn.value = 1; place.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(!slotIn.hidden && /上書きで消えるもの: 静止画 0/.test(d.getElementById("placeMeta").textContent),
+     "explicit slot 1: overwrites the still at 0");
+  slotIn.value = 127; slotIn.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(span === 1 || d.getElementById("placeMeta").textContent.includes("入りません"), "slot 127: does not fit (when > 1 slot)");
+  w.eval(`for (let i = 3; i <= 20; i++) { items.set(100 + i, { slot: 100 + i, span: 1, format: 1, video: false, width: W,
+            height: H, length: 1, crc: 100 + i, name: "x" + i, frames: 0, frameUs: 0 }); slotMap[100 + i] = 100 + i; }`);
+  place.value = "auto"; place.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(d.getElementById("placeMeta").textContent.includes("すでに 20 個"), "21st item refused: " + d.getElementById("placeMeta").textContent);
+  w.eval("dev = null; info = null; status = null; items = new Map(); slotMap = new Array(128).fill(null); updateAll();");
+  ok(d.getElementById("btnWrite").disabled && d.querySelectorAll("#items .vrow").length === 0, "disconnected: no rows, write disabled");
+
+  ok(errs.length === 0, "no script errors " + errs.join("; "));
+  document.getElementById("out").textContent = out.join("\n");
+});
+</script></body></html>

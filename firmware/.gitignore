@@ -1,0 +1,26 @@
+# --- Build outputs (ninja) -------------------------------------------------
+# firmware.elf/.hex/.bin/.map, image.bin, obj/, .ninja_log, .ninja_deps
+/build/
+
+# --- Source pictures ------------------------------------------------------------
+# Input pictures for tools/gen_image.py (image_opt = -i ...) are kept local.
+/*.png
+/*.jpg
+/*.jpeg
+
+# --- Python -------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Editors / OS -------------------------------------------------------------
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Claude Code local settings ----------------------------------------------
+.claude/settings.local.json
