@@ -8,6 +8,10 @@ CH32V203K8T6 と SPI の LCD（ST7789 240×240 ほか）で、画像と動画を
 A compact, color-display badge that uses a CH32V203K8T6 microcontroller and an SPI-based LCD (such as the ST7789 240×240 display) to show a slideshow of images and videos.
 This repository contains the firmware, PC-side management tools (both command-line and browser-based versions), and PCB design files (KiCad).
 
+画像や動画は専用Webアプリから転送できます。Windows, macOS, AndroidのGoogle Chromeから開いてください。
+
+**＞＞＞ [専用Webアプリ](https://verylowfreq.github.io/colorbadge_mimi/) ＜＜＜**
+
 ## 構成
 
 ```
