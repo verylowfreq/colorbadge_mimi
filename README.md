@@ -1,7 +1,12 @@
 # ColorBadge MIMI
 
+![](images/picture1.jpg)
+
 CH32V203K8T6 と SPI の LCD（ST7789 240×240 ほか）で、画像と動画をスライドショーで表示する、小型のカラー表示バッジです。
 このリポジトリには、ファームウェア、PC 側の管理ツール（コマンドライン版とブラウザ版）、基板データ（KiCad）が入っています。
+
+A compact, color-display badge that uses a CH32V203K8T6 microcontroller and an SPI-based LCD (such as the ST7789 240×240 display) to show a slideshow of images and videos.
+This repository contains the firmware, PC-side management tools (both command-line and browser-based versions), and PCB design files (KiCad).
 
 ## 構成
 
@@ -34,6 +39,13 @@ ninja
 ブラウザ版の管理ツールは [firmware/web/](firmware/web/) にあります（firmware/README.md 11.2 節）。
 
 `firmware/` の中の説明やコマンドは、`firmware/` をカレントディレクトリとして書いています。
+
+## 基板
+
+![](images/pcb_front.jpg)
+
+![](images/pcb_back.jpg)
+
 
 ## ライセンス
 
